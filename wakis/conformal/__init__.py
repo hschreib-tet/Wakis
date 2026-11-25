@@ -12,6 +12,7 @@ alone, so the engines are interchangeable.
 
 - ``intersections``: shared cut data, face split and diagnostics
 - ``raytracing``: engine, exact VTK line-triangle intersections
+- ``sections``: engine, exact plane sections of the STL surfaces
 - ``metrics``: cut primal edge lengths and face areas at PEC/SIBC walls
 - ``stabilization``: small cut-cell treatment (area floor)
 - ``materials``: effective materials at cut edges and faces
@@ -19,3 +20,17 @@ alone, so the engines are interchangeable.
 ``GridFIT3D`` selects the engine (``conformal_method``); ``SolverFIT3D``
 applies the physics.
 """
+
+from .sections import (
+    SheetMeasures,
+    SolidMeasures,
+    sheet_measures,
+    solid_measures,
+)
+
+__all__ = [
+    "SheetMeasures",
+    "SolidMeasures",
+    "sheet_measures",
+    "solid_measures",
+]
