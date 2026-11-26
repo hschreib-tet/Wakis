@@ -14,6 +14,7 @@ from vtkmodules.vtkFiltersModeling import vtkSelectEnclosedPoints
 
 from .conformal.intersections import split_faces, warn_diagnostics
 from .conformal.raytracing import trace_intersections
+from .conformal.sections import measure_intersections
 from .field import Field
 from .logger import Logger
 from .materials import (
@@ -27,7 +28,10 @@ from .plotting import PlotMixinGrid as PlotMixin
 # grid and returns its edge fractions, its face fractions (or None), its
 # represented crossings (or None) and its geometry diagnostics (see
 # conformal/intersections.py).
-CONFORMAL_BACKENDS = {"raytracing": trace_intersections}
+CONFORMAL_BACKENDS = {
+    "raytracing": trace_intersections,
+    "sections": measure_intersections,
+}
 
 try:
     from mpi4py import MPI
@@ -186,16 +190,20 @@ class GridFIT3D(PlotMixin):
             Area floor only: conductor-cut edges with a smaller active
             fraction are eliminated (E set to zero), 0 <= value < 0.5.
             Default (None) uses the area floor value.
-        conformal_method : {"raytracing"}, optional
+        conformal_method : {"raytracing", "sections"}, optional
             Backend computing the STL intersections in conformal mode.
             ``"raytracing"`` intersects the grid lines exactly with the STL
-            triangles. Default is ``"raytracing"``.
+            triangles; overlapping solids follow the solid order.
+            ``"sections"`` measures exact plane sections of every solid
+            (lengths, and areas by Green's theorem); the solids must be
+            disjoint and it needs ``conformal_area_method="backend"``.
+            Default is ``"raytracing"``.
         conformal_area_method : {"straight_line", "backend"}, optional
-            Experimental, for comparing backends. ``"straight_line"`` splits
-            every cut face along the straight line between the cut points of
-            its edges, the same for every backend (default). ``"backend"``
-            uses the area fractions of the backend; ``"raytracing"`` provides
-            none.
+            ``"straight_line"`` splits every cut face along the straight line
+            between the cut points of its edges (default; needs a backend
+            with crossings, ``"raytracing"``). ``"backend"`` uses the area
+            fractions of the backend (``"sections"``; ``"raytracing"``
+            provides none).
 
         Attributes
         ----------
@@ -1046,6 +1054,12 @@ class GridFIT3D(PlotMixin):
             self.conformal_diagnostics,
         ) = backend(self)
         if self.conformal_area_method == "straight_line":
+            if not self.edge_intersections:
+                raise ValueError(
+                    f"conformal_method={self.conformal_method!r} provides no "
+                    "crossings for the straight-line face split; use "
+                    "conformal_area_method='backend'."
+                )
             self.face_fractions = {
                 grid_type: split_faces(self, grid_type, edges)
                 for grid_type, edges in self.edge_intersections.items()

@@ -161,6 +161,154 @@ def group_rows(keys):
     return np.unique(keys, return_inverse=True)
 
 
+def _region_rows(grid, grid_type, shares, node_regions, normal, tol):
+    """
+    Rows of the items (edges or faces of one family) not lying in the region
+    of their nodes.
+
+    ``shares`` (n_regions, *shape) holds the share of every item in each
+    region, with the background (region 0) still to be filled in;
+    ``node_regions`` the region IDs at the ends or corners of the items;
+    ``normal`` (*shape, 3) their interface normal, zero where unknown.
+    Shares below ``tol`` are dropped. An item is listed if it has parts in
+    several regions, or if its region differs from that of a node (the
+    measured geometry wins over the node classification). On the dual grid
+    only items entirely in normal materials are listed, since conductor
+    walls never cut the dual metric.
+    """
+    is_normal, _ = grid._region_type_flags()
+    solid_total = shares[1:].sum(axis=0)
+    if np.any(solid_total > 1.0 + tol):
+        raise ValueError(
+            "Overlapping STL solids are not supported by this conformal engine; "
+            "make the solids disjoint or use conformal_method='raytracing'."
+        )
+    shares[0] = np.clip(1.0 - solid_total, 0.0, None)
+    shares[shares < tol] = 0.0
+    shares /= shares.sum(axis=0)
+
+    region = np.argmax(shares, axis=0)
+    single = np.max(shares, axis=0) >= 1.0 - tol
+    listed = ~single
+    for nodes in node_regions:
+        listed |= region != nodes
+    if grid_type == "dual":
+        listed &= shares[~is_normal].sum(axis=0) == 0.0
+
+    index = np.argwhere(listed)
+    part_region, item = np.nonzero(shares[:, listed])
+    order = np.argsort(item, kind="stable")
+    part_region, item = part_region[order], item[order]
+    part_normal = normal[listed][item]
+    part_normal[~np.any(part_normal, axis=1)] = np.nan
+    return (
+        index[item],
+        part_region.astype(grid.region_ids[grid_type].dtype),
+        shares[:, listed][part_region, item],
+        part_normal,
+    )
+
+
+def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=1e-6):
+    """
+    Edge and face fractions of one grid from per-solid measures, for engines
+    that measure every solid on its own (plane sections, voxelization).
+
+    Parameters
+    ----------
+    grid : GridFIT3D
+    grid_type : {"primal", "dual"}
+    lengths, areas : dict
+        Per region ID of an STL solid, three arrays with the length [m] of
+        every edge along x, y, z inside the solid, and the area [m^2] of
+        every face normal to x, y, z inside it (geometry arrays of the
+        edge and face families of ``grid_type``). The solids must be
+        disjoint; the background fills the rest.
+    normals : dict
+        Per region ID, three arrays (..., 3) with the interface normal at
+        the edges along x, y, z, zero where unknown.
+    tol : float, optional
+        Shares below ``tol`` are dropped.
+
+    Returns
+    -------
+    edge_fractions : dict of EdgeFractions
+        Per direction.
+    face_fractions : FaceFractions
+
+    Raises
+    ------
+    ValueError
+        If the solids overlap (their shares of an edge or face exceed 1).
+    """
+    coordinates = grid._get_grid_coordinates(grid_type)
+    region_ids = grid.region_ids[grid_type]
+    n_regions = len(grid.region_id_to_key)
+    steps = [np.diff(c) for c in coordinates]
+
+    def along(values, axis):
+        shape = [1, 1, 1]
+        shape[axis] = -1
+        return np.reshape(values, shape)
+
+    edge_fractions = {}
+    for axis, direction in enumerate("xyz"):
+        shape = list(region_ids.shape)
+        shape[axis] -= 1
+        full = along(steps[axis], axis)
+        shares = np.zeros((n_regions, *shape))
+        normal = np.zeros((*shape, 3))
+        for region, length in lengths.items():
+            shares[region] = length[axis] / full
+            # Normal of the last solid cutting the edge.
+            cut = (shares[region] > tol) & (shares[region] < 1.0 - tol)
+            normal[cut] = normals[region][axis][cut]
+        index, region, fraction, part_normal = _region_rows(
+            grid,
+            grid_type,
+            shares,
+            grid._get_edge_region_ids(grid_type, direction),
+            normal,
+            tol,
+        )
+        edge_fractions[direction] = EdgeFractions(index, region, fraction, part_normal)
+
+    records = {"face": [], "region": [], "fraction": []}
+    for axis, direction in enumerate("xyz"):
+        a, b = (axis + 1) % 3, (axis + 2) % 3
+        shape = [n - 1 for n in region_ids.shape]
+        shape[axis] += 1
+        full = along(steps[a], a) * along(steps[b], b)
+        shares = np.zeros((n_regions, *shape))
+        for region, area in areas.items():
+            shares[region] = area[axis] / full
+        corners = []
+        for da in (0, 1):
+            for db in (0, 1):
+                corner = [slice(None)] * 3
+                corner[a] = slice(da, da + shape[a])
+                corner[b] = slice(db, db + shape[b])
+                corners.append(region_ids[tuple(corner)])
+        index, region, fraction, _ = _region_rows(
+            grid, grid_type, shares, corners, np.zeros((*shape, 3)), tol
+        )
+        face = grid._flat_field_index(grid_type, "face", direction, index)
+        # Dual faces on the low domain boundary have no field DOF.
+        keep = face >= 0
+        records["face"].append(face[keep])
+        records["region"].append(region[keep])
+        records["fraction"].append(fraction[keep])
+
+    face = np.concatenate(records["face"]).astype(np.int64)
+    face_fractions = FaceFractions(
+        face=face,
+        region=np.concatenate(records["region"]),
+        fraction=np.concatenate(records["fraction"]),
+        normal=np.full((len(face), 3), np.nan),
+    )
+    return edge_fractions, face_fractions
+
+
 def _sparse_lookup(keys, query):
     """Positions of ``query`` in the (unsorted, unique) ``keys``, -1 where
     absent."""

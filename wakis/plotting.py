@@ -1828,31 +1828,34 @@ class PlotMixinSolver:
                 mixed = (corners.any(axis=0) & ~corners.all(axis=0)).ravel()
                 # Faces cut by a conductor wall and split in the contract:
                 # draw the part in the normal material and the conductor
-                # part separately.
-                listed = mixed & np.isin(flat, grid.face_fractions["primal"].face)
-                split = face_polygons(
-                    grid,
-                    "primal",
-                    normal,
-                    face[listed],
-                    grid.edge_intersections["primal"],
-                )
-                normal_side = ~is_conductor[split["regions"]]
-                drawn = normal_side.any(axis=1)
-                cell = np.flatnonzero(listed)[split["position"]][drawn]
-                rows = np.arange(len(cell))
-                side = np.argmax(normal_side[drawn], axis=1)
-                vertices = split["vertices"][drawn][:, :, :, [ia, ib]]
-                resolved = np.zeros(mixed.shape, dtype=bool)
-                resolved[cell] = True
-                unresolved = (mixed & ~resolved).reshape(values.shape)
-                # Faces inside PEC stay grey as a whole.
-                shown = ~pec.ravel()[cell]
-                material_polygons = vertices[rows, side][shown]
-                pec_polygons = vertices[rows, 1 - side][shown]
-                polygon_values = values.ravel()[cell[shown]]
-                resolved[cell[~shown]] = False
-                values = np.where(resolved.reshape(values.shape), np.nan, values)
+                # part separately. The polygons need the crossings of the
+                # engine; without them (plane sections), cut faces show
+                # their effective material as a whole.
+                if grid.edge_intersections:
+                    listed = mixed & np.isin(flat, grid.face_fractions["primal"].face)
+                    split = face_polygons(
+                        grid,
+                        "primal",
+                        normal,
+                        face[listed],
+                        grid.edge_intersections["primal"],
+                    )
+                    normal_side = ~is_conductor[split["regions"]]
+                    drawn = normal_side.any(axis=1)
+                    cell = np.flatnonzero(listed)[split["position"]][drawn]
+                    rows = np.arange(len(cell))
+                    side = np.argmax(normal_side[drawn], axis=1)
+                    vertices = split["vertices"][drawn][:, :, :, [ia, ib]]
+                    resolved = np.zeros(mixed.shape, dtype=bool)
+                    resolved[cell] = True
+                    unresolved = (mixed & ~resolved).reshape(values.shape)
+                    # Faces inside PEC stay grey as a whole.
+                    shown = ~pec.ravel()[cell]
+                    material_polygons = vertices[rows, side][shown]
+                    pec_polygons = vertices[rows, 1 - side][shown]
+                    polygon_values = values.ravel()[cell[shown]]
+                    resolved[cell[~shown]] = False
+                    values = np.where(resolved.reshape(values.shape), np.nan, values)
 
             # In-plane primal edges: E DOFs. The active part (in the normal
             # material) is drawn dark, edges and edge parts in PEC lighter.
@@ -1867,13 +1870,16 @@ class PlotMixinSolver:
                     continue
                 start = orient(conductor[:-1, :] if d == a else conductor[:, :-1])
                 end = orient(conductor[1:, :] if d == a else conductor[:, 1:])
-                cuts = grid.edge_intersections["primal"][d]
-                on_plane = cuts.index[:, axis] == index
+                # Crossings split the cut edges; without them, cut edges are
+                # drawn whole.
                 alpha = np.full(alive.shape, np.nan)
-                alpha[
-                    cuts.index[on_plane, "xyz".index(d)],
-                    cuts.index[on_plane, "xyz".index(other)],
-                ] = cuts.alpha[on_plane]
+                if grid.edge_intersections:
+                    cuts = grid.edge_intersections["primal"][d]
+                    on_plane = cuts.index[:, axis] == index
+                    alpha[
+                        cuts.index[on_plane, "xyz".index(d)],
+                        cuts.index[on_plane, "xyz".index(other)],
+                    ] = cuts.alpha[on_plane]
 
                 full_pec = start & end
                 eliminated = ~full_pec & ~alive  # removed entirely

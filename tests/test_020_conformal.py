@@ -71,7 +71,15 @@ def pillbox_stls(tmp_path_factory):
     return {name: str(folder / f"{name}.stl") for name in ("cavity", "rod")}
 
 
-def _pillbox_grid(stls, geometry_mode, rod=False, n_cells=20):
+# Conformal engines and the face areas they use: ray tracing splits the
+# faces along straight lines, plane sections measure them exactly.
+ENGINES = {
+    "raytracing": dict(conformal_method="raytracing"),
+    "sections": dict(conformal_method="sections", conformal_area_method="backend"),
+}
+
+
+def _pillbox_grid(stls, geometry_mode, rod=False, n_cells=20, engine="raytracing"):
     """Pillbox on a uniform grid; the curved wall cuts through the cells.
 
     With ``rod=True`` a dielectric rod is added inside the vacuum, so the
@@ -86,6 +94,7 @@ def _pillbox_grid(stls, geometry_mode, rod=False, n_cells=20):
             stl_material_types={key: "normal" for key in solids},
             bg_material_type="pec",
             conformal_stabilization="area_floor",
+            **ENGINES[engine],
         )
     return GridFIT3D(
         -h,
@@ -109,7 +118,9 @@ def _pillbox_grid(stls, geometry_mode, rod=False, n_cells=20):
 _mode_error_cache = {}
 
 
-def _mode_errors(stls, tmp_dir, geometry_mode, rod=False, n_cells=20):
+def _mode_errors(
+    stls, tmp_dir, geometry_mode, rod=False, n_cells=20, engine="raytracing"
+):
     """Relative errors of the simulated TM010 and TM011 frequencies against
     the analytic ones.
 
@@ -117,18 +128,18 @@ def _mode_errors(stls, tmp_dir, geometry_mode, rod=False, n_cells=20):
     on-axis beam. PEC walls make the modes undamped, so the truncated wake
     gives symmetric peaks centred on the mode frequencies.
     """
-    key = (geometry_mode, rod, n_cells)
+    key = (geometry_mode, rod, n_cells, engine)
     if key in _mode_error_cache:
         return _mode_error_cache[key]
 
-    grid = _pillbox_grid(stls, geometry_mode, rod, n_cells)
+    grid = _pillbox_grid(stls, geometry_mode, rod, n_cells, engine)
     wake = WakeSolver(
         q=1e-9,
         sigmaz=0.03,
         beta=1.0,
         save=False,
         results_folder=f"{tmp_dir}/",
-        Ez_file=f"{tmp_dir}/Ez_{geometry_mode}_{rod}_{n_cells}.h5",
+        Ez_file=f"{tmp_dir}/Ez_{geometry_mode}_{rod}_{n_cells}_{engine}.h5",
         verbose=0,
     )
     solver = SolverFIT3D(
@@ -155,13 +166,14 @@ def _mode_errors(stls, tmp_dir, geometry_mode, rod=False, n_cells=20):
     return errors
 
 
-def test_pillbox_frequency(pillbox_stls, tmp_path):
-    """TM010 of the empty PEC pillbox.
+@pytest.mark.parametrize("engine", ENGINES)
+def test_pillbox_frequency(pillbox_stls, tmp_path, engine):
+    """TM010 of the empty PEC pillbox, with both conformal engines.
 
     With R spanning only about 9.5 cells, the conformal error is about
     0.25 %; the staircase error is about 3.9 %.
     """
-    tm010, _ = _mode_errors(pillbox_stls, tmp_path, "conformal")
+    tm010, _ = _mode_errors(pillbox_stls, tmp_path, "conformal", engine=engine)
     assert abs(tm010) < 5e-3
 
 
@@ -190,12 +202,26 @@ def test_conformal_beats_staircase(pillbox_stls, tmp_path):
 
 
 @pytest.mark.slow
-def test_pillbox_convergence(pillbox_stls, tmp_path):
+@pytest.mark.parametrize("engine", ENGINES)
+def test_pillbox_convergence(pillbox_stls, tmp_path, engine):
     """Halving the cell size reduces the conformal TM010 error with an order
-    above 1.5 (measured: about 2.2, second-order accurate boundary)."""
-    coarse, _ = _mode_errors(pillbox_stls, tmp_path, "conformal", n_cells=20)
-    fine, _ = _mode_errors(pillbox_stls, tmp_path, "conformal", n_cells=40)
+    above 1.5, with both conformal engines (measured with ray tracing: about
+    2.2, second-order accurate boundary)."""
+    coarse, _ = _mode_errors(
+        pillbox_stls, tmp_path, "conformal", n_cells=20, engine=engine
+    )
+    fine, _ = _mode_errors(
+        pillbox_stls, tmp_path, "conformal", n_cells=40, engine=engine
+    )
     assert np.log2(abs(coarse) / abs(fine)) > 1.5
+
+
+def test_sections_rejects_overlapping_solids(pillbox_stls):
+    """The dielectric rod lies inside the cavity solid. Ray tracing resolves
+    the overlap by the solid order; plane sections measure every solid on
+    its own and cannot, so they raise."""
+    with pytest.raises(ValueError, match="Overlapping STL solids"):
+        _pillbox_grid(pillbox_stls, "conformal", rod=True, engine="sections")
 
 
 # ----------------------------------------------------------------------
@@ -531,6 +557,58 @@ def test_face_split_tilted_plane(tmp_path):
         assert len(np.unique(grid.face_fractions[grid_type].face)) == n_listed
 
 
+def test_engines_agree_tilted_plane(tmp_path):
+    """A half-space bounded by a tilted plane cuts every edge once and every
+    face along a straight line, so both conformal engines are exact there:
+    ray tracing and plane sections list the same edges and faces on both
+    grids, with the same fractions (STL vertices are single precision)."""
+    center = np.array([0.513, 0.47, 0.5])
+    box = pv.Box(bounds=(-3, 0, -3, 3, -3, 3)).triangulate()
+    box.rotate_z(25).translate(center).save(tmp_path / "half.stl")
+    grids = {
+        engine: GridFIT3D(
+            *(0, 1) * 3,
+            9,
+            9,
+            9,
+            stl_solids={"half": str(tmp_path / "half.stl")},
+            stl_materials={"half": [2, 1, 0]},
+            geometry_mode="conformal",
+            stl_method="legacy",
+            verbose=0,
+            **options,
+        )
+        for engine, options in ENGINES.items()
+    }
+    ray, sections = grids["raytracing"], grids["sections"]
+    solid = ray.region_key_to_id["half"]
+
+    def shares(keys, parts):
+        # Share of the solid per listed edge or face, sorted by its key.
+        inside = parts.region == solid
+        columns = keys[inside][:, None] if keys.ndim == 1 else keys[inside]
+        order = np.lexsort(columns.T[::-1])
+        return keys[inside][order], parts.fraction[inside][order]
+
+    for grid_type in ("primal", "dual"):
+        for direction in "xyz":
+            ray_parts = ray.edge_fractions[grid_type][direction]
+            section_parts = sections.edge_fractions[grid_type][direction]
+            index, fraction = shares(ray_parts.index, ray_parts)
+            index_s, fraction_s = shares(section_parts.index, section_parts)
+            np.testing.assert_array_equal(index, index_s)
+            np.testing.assert_allclose(fraction, fraction_s, atol=1e-6)
+        face, fraction = shares(
+            ray.face_fractions[grid_type].face, ray.face_fractions[grid_type]
+        )
+        face_s, fraction_s = shares(
+            sections.face_fractions[grid_type].face, sections.face_fractions[grid_type]
+        )
+        assert len(face) > 0
+        np.testing.assert_array_equal(face, face_s)
+        np.testing.assert_allclose(fraction, fraction_s, atol=1e-6)
+
+
 def test_thin_layer_inside_edge(tmp_path):
     """A dielectric layer of 5% of a cell lies between two node planes, so
     every node is in vacuum. The x-edges through it keep the layer as a part
@@ -574,10 +652,12 @@ def test_conductor_background_type():
         SolverFIT3D(grid, bg="pec", verbose=0)
 
 
-def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path):
-    """A conformal grid saved to HDF5 and loaded again gives a solver with
-    identical cut-cell metrics and materials."""
-    grid = _pillbox_grid(pillbox_stls, "conformal", rod=True, n_cells=10)
+@pytest.mark.parametrize("engine, rod", [("raytracing", True), ("sections", False)])
+def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path, engine, rod):
+    """A conformal grid saved to HDF5 and loaded again (which runs its
+    engine again) gives a solver with identical cut-cell metrics and
+    materials."""
+    grid = _pillbox_grid(pillbox_stls, "conformal", rod=rod, n_cells=10, engine=engine)
     grid.save_to_h5(str(tmp_path / "grid.h5"))
     loaded = GridFIT3D(load_from_h5=str(tmp_path / "grid.h5"), verbose=0)
 
@@ -593,16 +673,27 @@ def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path):
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("geometry_mode", ["conformal", "staircase"])
+@pytest.mark.parametrize(
+    "geometry_mode, engine, rod",
+    [
+        ("conformal", "raytracing", True),
+        ("staircase", "raytracing", True),
+        # No crossings: cut faces and edges are drawn whole; no rod, since
+        # plane sections need disjoint solids.
+        ("conformal", "sections", False),
+    ],
+)
 @pytest.mark.parametrize("grid_type, quantity", [("primal", "eps"), ("dual", "sigma")])
-def test_plot_mesh_materials(pillbox_stls, geometry_mode, grid_type, quantity):
+def test_plot_mesh_materials(
+    pillbox_stls, geometry_mode, engine, rod, grid_type, quantity
+):
     """Smoke test of the mesh/material plane view: every normal direction,
     and the interactive widgets switching normal, plane index (the last
     plane lies entirely in PEC) and material, which also switches between
     the primal and the dual grid."""
     from matplotlib.figure import Figure
 
-    grid = _pillbox_grid(pillbox_stls, geometry_mode, rod=True, n_cells=8)
+    grid = _pillbox_grid(pillbox_stls, geometry_mode, rod=rod, n_cells=8, engine=engine)
     solver = _pec_solver(grid)
     # A bare Figure needs no GUI backend, so nothing is displayed.
     for normal in "xyz":
