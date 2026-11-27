@@ -226,7 +226,8 @@ def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=
         disjoint; the background fills the rest.
     normals : dict
         Per region ID, three arrays (..., 3) with the interface normal at
-        the edges along x, y, z, zero where unknown.
+        the edges along x, y, z, zero where unknown. The face normals are
+        derived from those at the cut boundary edges of each face.
     tol : float, optional
         Shares below ``tol`` are dropped.
 
@@ -252,6 +253,7 @@ def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=
         return np.reshape(values, shape)
 
     edge_fractions = {}
+    edge_normal = []
     for axis, direction in enumerate("xyz"):
         shape = list(region_ids.shape)
         shape[axis] -= 1
@@ -263,6 +265,7 @@ def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=
             # Normal of the last solid cutting the edge.
             cut = (shares[region] > tol) & (shares[region] < 1.0 - tol)
             normal[cut] = normals[region][axis][cut]
+        edge_normal.append(normal)
         index, region, fraction, part_normal = _region_rows(
             grid,
             grid_type,
@@ -273,7 +276,7 @@ def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=
         )
         edge_fractions[direction] = EdgeFractions(index, region, fraction, part_normal)
 
-    records = {"face": [], "region": [], "fraction": []}
+    records = {"face": [], "region": [], "fraction": [], "normal": []}
     for axis, direction in enumerate("xyz"):
         a, b = (axis + 1) % 3, (axis + 2) % 3
         shape = [n - 1 for n in region_ids.shape]
@@ -298,15 +301,38 @@ def fractions_from_solid_measures(grid, grid_type, lengths, areas, normals, tol=
         records["face"].append(face[keep])
         records["region"].append(region[keep])
         records["fraction"].append(fraction[keep])
+        records["normal"].append(_face_normal(edge_normal, axis, index[keep]))
 
-    face = np.concatenate(records["face"]).astype(np.int64)
     face_fractions = FaceFractions(
-        face=face,
+        face=np.concatenate(records["face"]).astype(np.int64),
         region=np.concatenate(records["region"]),
         fraction=np.concatenate(records["fraction"]),
-        normal=np.full((len(face), 3), np.nan),
+        normal=np.concatenate(records["normal"]),
     )
     return edge_fractions, face_fractions
+
+
+def _face_normal(edge_normal, axis, index):
+    """
+    Interface normal of the faces normal to ``axis`` at geometry ``index``
+    (n, 3), from the normals at their four boundary edges (``edge_normal``:
+    per direction, zero where an edge is uncut). The two solids at an
+    interface have opposite outward normals, so a plain mean could cancel;
+    the principal direction of the sum of n n^T does not depend on the
+    signs. NaN where no boundary edge carries a normal.
+    """
+    a, b = (axis + 1) % 3, (axis + 2) % 3
+    tensor = np.zeros((len(index), 3, 3))
+    for edge_axis, shift_axis in ((a, b), (b, a)):
+        for shift in (0, 1):
+            edge = index.copy()
+            edge[:, shift_axis] += shift
+            n = edge_normal[edge_axis][tuple(edge.T)]
+            tensor += n[:, :, None] * n[:, None, :]
+    values, vectors = np.linalg.eigh(tensor)
+    normal = vectors[:, :, -1]
+    normal[values[:, -1] <= 0.0] = np.nan
+    return normal
 
 
 def _sparse_lookup(keys, query):

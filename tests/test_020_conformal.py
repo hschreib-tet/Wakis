@@ -561,7 +561,10 @@ def test_engines_agree_tilted_plane(tmp_path):
     """A half-space bounded by a tilted plane cuts every edge once and every
     face along a straight line, so both conformal engines are exact there:
     ray tracing and plane sections list the same edges and faces on both
-    grids, with the same fractions (STL vertices are single precision)."""
+    grids, with the same fractions (STL vertices are single precision), and
+    give the same effective permittivity. The plane is parallel to z, so the
+    z-edges are uncut and their permittivity comes from the cut dual faces
+    and the interface normal there."""
     center = np.array([0.513, 0.47, 0.5])
     box = pv.Box(bounds=(-3, 0, -3, 3, -3, 3)).triangulate()
     box.rotate_z(25).translate(center).save(tmp_path / "half.stl")
@@ -607,6 +610,16 @@ def test_engines_agree_tilted_plane(tmp_path):
         assert len(face) > 0
         np.testing.assert_array_equal(face, face_s)
         np.testing.assert_allclose(fraction, fraction_s, atol=1e-6)
+
+    ieps = {
+        engine: SolverFIT3D(grid, bg="vacuum", use_stl=True, verbose=0).ieps
+        for engine, grid in grids.items()
+    }
+    eps_z = 1.0 / (ieps["raytracing"].to_matrix("z") * epsilon_0)
+    assert np.any((eps_z > 1.01) & (eps_z < 1.99))  # effective values exist
+    np.testing.assert_allclose(
+        ieps["sections"].toarray(), ieps["raytracing"].toarray(), rtol=1e-5
+    )
 
 
 def test_thin_layer_inside_edge(tmp_path):
