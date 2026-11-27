@@ -12,9 +12,12 @@ import pyvista as pv
 from scipy.optimize import least_squares
 from vtkmodules.vtkFiltersModeling import vtkSelectEnclosedPoints
 
-from .conformal.intersections import split_faces, warn_diagnostics
+from .conformal.intersections import (
+    measure_intersections,
+    split_faces,
+    warn_diagnostics,
+)
 from .conformal.raytracing import trace_intersections
-from .conformal.sections import measure_intersections
 from .field import Field
 from .logger import Logger
 from .materials import (

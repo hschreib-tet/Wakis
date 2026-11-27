@@ -19,8 +19,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .intersections import fractions_from_solid_measures
-
 # Plane normal w -> in-plane axes (u, v), cyclic so that (u, v, w) is right-handed
 _CYCLIC = {0: (1, 2), 1: (2, 0), 2: (0, 1)}
 
@@ -726,60 +724,3 @@ def sheet_measures(surface, x, y, z, *, threads=None) -> SheetMeasures:
         face_area=tuple(areas),
         outline=outline,
     )
-
-
-def measure_intersections(grid):
-    """
-    Conformal engine of ``GridFIT3D(conformal_method="sections")``: measure
-    every STL solid on the primal and dual grid with ``solid_measures`` and
-    convert the per-solid lengths and areas into the shared edge and face
-    fractions (``intersections.fractions_from_solid_measures``).
-
-    A normal solid in a conductor background is a hole in the conductor:
-    its surface counts as conductor (``on_surface="outside"``); all other
-    solids count their surface as inside. The solids must be disjoint.
-
-    Parameters
-    ----------
-    grid : GridFIT3D
-        Conformal grid with classified nodes (``region_ids``).
-
-    Returns
-    -------
-    edge_fractions : dict
-        ``EdgeFractions`` per grid type and direction.
-    face_fractions : dict
-        ``FaceFractions`` per grid type, from the exact face areas.
-    edge_intersections : dict
-        Empty: plane sections give no single crossing per edge.
-    diagnostics : dict
-        Per grid type and direction, empty ``thin_feature`` and
-        ``inconsistent`` edge lists.
-    """
-    _, is_conductor = grid._region_type_flags()
-    surfaces = {
-        region: grid.read_stl(key) for key, region in grid.region_key_to_id.items()
-    }
-    edge_fractions, face_fractions, diagnostics = {}, {}, {}
-    for grid_type in ("primal", "dual"):
-        coordinates = grid._get_grid_coordinates(grid_type)
-        lengths, areas, normals = {}, {}, {}
-        for region, surface in surfaces.items():
-            hole = is_conductor[0] and not is_conductor[region]
-            measures = solid_measures(
-                surface,
-                *coordinates,
-                on_surface="outside" if hole else "inside",
-            )
-            lengths[region] = measures.edge_length
-            areas[region] = measures.face_area
-            normals[region] = measures.normal
-        edge_fractions[grid_type], face_fractions[grid_type] = (
-            fractions_from_solid_measures(grid, grid_type, lengths, areas, normals)
-        )
-        empty = np.empty((0, 3), dtype=np.int64)
-        diagnostics[grid_type] = {
-            direction: {"thin_feature": empty, "inconsistent": empty}
-            for direction in "xyz"
-        }
-    return edge_fractions, face_fractions, {}, diagnostics
