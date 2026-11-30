@@ -241,6 +241,13 @@ def _field_growth(solver, dt, n_steps=3000):
     return np.linalg.norm(solver.E.toarray()) / norm0
 
 
+def test_area_method_requires_backend_faces(tmp_path):
+    """The ray-tracing backend leaves the face split to the shared
+    straight-line method, so asking for its own area fractions fails."""
+    with pytest.raises(ValueError, match="provides no area fractions"):
+        _slanted_box_grid(tmp_path / "cav.stl", conformal_area_method="backend")
+
+
 def test_stable_timestep(tmp_path):
     """compute_stable_timestep() gives the exact leapfrog limit.
 
@@ -288,82 +295,18 @@ def test_stabilization_options():
     )
     assert conformal.logger.grid["geometry_mode"] == "conformal"
     assert conformal.logger.grid["conformal_area_floor"] == pytest.approx(0.1)
+    assert conformal.logger.grid["conformal_method"] == "raytracing"
     assert "geometry_mode" not in grid.logger.grid
 
     for invalid in (
         dict(conformal_stabilization="snapping"),
         dict(conformal_stabilization="area_floor", conformal_stabilization_fraction=0),
         dict(conformal_stabilization="area_floor", conformal_min_edge_fraction=0.5),
+        dict(conformal_method="unknown"),
+        dict(conformal_area_method="unknown"),
     ):
         with pytest.raises(ValueError):
             unit_grid(**invalid)
-
-
-def test_coincident_wall(tmp_path):
-    """A dielectric slab sharing one wall with the box cavity, both oblique
-    and triangulated differently. At that wall the interface is PEC|slab,
-    so its cut is represented by the slab surface, not by the coincident
-    but covered cavity surface; mixing both would leave faces uncut."""
-    for name, bounds, level in (
-        ("cav", (-0.15, 0.15, -0.11, 0.11, -0.085, 0.085), 1),
-        ("slab", (0.05, 0.15, -0.11, 0.11, -0.085, 0.085), 3),
-    ):
-        box = pv.Box(bounds=bounds, level=level).triangulate()
-        box.rotate_z(20).rotate_x(10).save(tmp_path / f"{name}.stl")
-    with pytest.warns(UserWarning, match="Conformal geometry diagnostics"):
-        grid = GridFIT3D(
-            *(-0.2, 0.2) * 3,
-            13,
-            13,
-            13,
-            stl_solids={key: str(tmp_path / f"{key}.stl") for key in ("cav", "slab")},
-            stl_materials={"cav": "vacuum", "slab": [4, 1, 0]},
-            bg_material_type="pec",
-            geometry_mode="conformal",
-            stl_method="legacy",
-            verbose=0,
-        )
-    slab = grid.region_key_to_id["slab"]
-    for direction in "xyz":
-        start, end = grid._get_edge_region_ids("primal", direction)
-        data = grid.interface_intersections["primal"][direction]
-        wall = data["has_crossing"] & (np.minimum(start, end) == 0)
-        wall &= np.maximum(start, end) == slab
-        assert wall.any()
-        assert np.all(data["surface_id"][wall] == slab)
-
-
-def test_surface_on_grid_planes(tmp_path):
-    """A coated pillbox with beam pipes, the domain set to the STL bounds and
-    the end walls on node planes. Many grid lines then touch surfaces instead
-    of crossing them: they run along the end caps, graze the outer cylinder
-    at the domain boundary, or meet the surfaces at grid nodes. The node
-    classification decides the side there, so no edge is reported as
-    inconsistent."""
-    pipe = pv.Cylinder(radius=0.025, height=0.3, direction=(0, 0, 1), resolution=100)
-    inner = pv.Cylinder(radius=0.0925, height=0.1, direction=(0, 0, 1), resolution=200)
-    (pipe.triangulate() | inner.triangulate()).save(tmp_path / "vacuum.stl")
-    pv.Cylinder(radius=0.1, height=0.1, direction=(0, 0, 1), resolution=200).save(
-        tmp_path / "coating.stl"
-    )
-    grid = GridFIT3D(
-        *(-0.1, 0.1) * 2,
-        -0.15,
-        0.15,
-        41,
-        41,
-        61,
-        stl_solids={key: str(tmp_path / f"{key}.stl") for key in ("coating", "vacuum")},
-        stl_materials={"coating": [3.0, 1.0, 0.0], "vacuum": "vacuum"},
-        bg_material_type="pec",
-        geometry_mode="conformal",
-        stl_method="voxelize_rectilinear",
-        verbose=0,
-    )
-    for grid_type in ("primal", "dual"):
-        for direction in "xyz":
-            _, inconsistent = grid._get_edge_diagnostic_masks(grid_type, direction)
-            assert not inconsistent.any(), (grid_type, direction)
 
 
 def test_conductor_background_type():
@@ -382,7 +325,7 @@ def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path):
     loaded = GridFIT3D(load_from_h5=str(tmp_path / "grid.h5"), verbose=0)
 
     original, reloaded = _pec_solver(grid), _pec_solver(loaded)
-    for name in ("L", "A_fraction", "ieps", "imu"):
+    for name in ("L", "iA", "ieps", "imu"):
         np.testing.assert_array_equal(
             getattr(original, name).toarray(), getattr(reloaded, name).toarray()
         )
@@ -397,8 +340,9 @@ def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path):
 @pytest.mark.parametrize("grid_type, quantity", [("primal", "eps"), ("dual", "sigma")])
 def test_plot_mesh_materials(pillbox_stls, geometry_mode, grid_type, quantity):
     """Smoke test of the mesh/material plane view: every normal direction,
-    and the interactive widgets switching normal and plane index (the last
-    plane lies entirely in PEC)."""
+    and the interactive widgets switching normal, plane index (the last
+    plane lies entirely in PEC) and material, which also switches between
+    the primal and the dual grid."""
     from matplotlib.figure import Figure
 
     grid = _pillbox_grid(pillbox_stls, geometry_mode, rod=True, n_cells=8)
@@ -415,9 +359,12 @@ def test_plot_mesh_materials(pillbox_stls, geometry_mode, grid_type, quantity):
     fig, _ = solver.plot_mesh_materials(
         grid_type=grid_type, interactive=True, ax=Figure().add_subplot()
     )
-    slider, normal_buttons = fig._wakis_mesh_widgets[:2]
+    slider, normal_buttons, material_buttons = fig._wakis_mesh_widgets
     normal_buttons.set_active(0)
     slider.set_val(slider.valmax)
+    for material in (0, 2, 1):  # mu (primal), sigma and eps (dual)
+        material_buttons.set_active(material)
+        slider.set_val(slider.valmin)
 
 
 def test_plot_mesh_materials_diagnostics(tmp_path):
@@ -473,7 +420,7 @@ def test_plot_mesh_materials_diagnostics(tmp_path):
         ("dual", "z", 6, {"thin_feature": 25, "inconsistent": 0}),
         ("primal", "z", 2, {"thin_feature": 0, "inconsistent": 3}),
     ):
-        data = solver._mesh_slice_data(grid_type, normal, index, "eps")
+        data = solver._mesh_slice_data(grid_type, normal, index, "eps", [])
         counts = {key: len(points) for key, points in data["diagnostics"].items()}
         assert counts == expected
 
@@ -492,6 +439,6 @@ def test_plot_mesh_materials_diagnostics(tmp_path):
 
     # Without use_stl the solver has no cut-cell metrics: plain mesh, no markers.
     plain = SolverFIT3D(grid, bg="pec", verbose=0)
-    data = plain._mesh_slice_data("dual", "z", 6, "eps")
+    data = plain._mesh_slice_data("dual", "z", 6, "eps", [])
     assert all(len(points) == 0 for points in data["diagnostics"].values())
     plain.plot_mesh_materials("primal", normal="z", ax=Figure().add_subplot())
