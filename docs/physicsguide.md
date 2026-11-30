@@ -539,6 +539,16 @@ Differences of these effects inside the structure, e.g. the changed indirect spa
 
 **Numerical longitudinal space charge.** On the FIT grid a free wave propagates with the discrete wavenumber $(2/\Delta z)\sin(k_z\Delta z/2)$, which is smaller than $k_z$, so grid waves are slower than $c$. A beam at exactly $v = c$ is effectively faster than light on the grid. It is not synchronous with the waves it drives, and its field acquires a small $E_z$. In a uniform pipe this gives a purely reactive, inductive impedance per unit length, proportional to $k^3\Delta z^2$. It acts like a space-charge impedance with a negative effective $1/\gamma^2 \approx -(k\Delta z)^2/12$, i.e. with the opposite sign of the physical, capacitive space charge. In a 2 × 2 cm pipe with $\Delta z = 3.75$ mm it is about $+57$ Ω/m at 3 GHz. It occurs in every frequency-domain $v = c$ sweep; the time-domain scheme is expected to show an analogous error, modified by the time step (not quantified here). With CPML it is part of `Z_pipe_per_length` and is not included in the structure impedance. Only its change inside the structure remains, which converges like $\Delta z^2$.
 
+**Port modes.** The same layer blocks give the waveguide modes of a $z$-uniform port plane. A source-free Bloch field $\mathbf{e}_m = \varphi^m\hat{\mathbf{e}}$ solves the rows of one layer if
+
+$$
+\left(\mathbf{B}_{-1} + \varphi\,\mathbf{B}_0 + \varphi^2\,\mathbf{B}_{+1}\right)\hat{\mathbf{e}} = 0,
+\qquad \varphi = e^{-j\beta\Delta z}.
+$$
+
+For a fixed $\omega$ this is a quadratic eigenvalue problem on the port plane only, not a 3D eigenproblem. `SolverFIT3D_FD.solve_modes` linearizes it to twice the layer size and solves it with shift-invert Arnoldi iteration about two shifts. The first is the fastest possible forward wave, $\varphi = e^{-jn_\mathrm{max}k_0\Delta z}$, which finds the lowest-order propagating modes; the second is $\varphi = 1$, which finds the modes near cutoff on both sides. Forward modes have $|\varphi| < 1$, or $|\varphi| = 1$ with $\mathrm{Re}\,\beta > 0$. Degenerate modes are returned as an orthonormal basis of their eigenvectors. The modes are the exact discrete modes of the 3D operator, including conformal cuts, materials and SIBC, and they include evanescent and lossy modes. In a rectangular PEC guide, $\beta$ satisfies the discrete dispersion relation $\left(\tfrac{2}{\Delta z}\sin\tfrac{\beta\Delta z}{2}\right)^2 = k_0^2 - k_{c}^2$ (with the discrete cutoff $k_c$) to rounding. In a conformal round pipe the cutoffs converge at second order (TE11 $-6\times10^{-5}$, TM01 $-1.1\times10^{-3}$ at $h = r/11$). An equivalent formulation for the time-domain scheme, eliminating the longitudinal components explicitly, is on Erik Shipton's branch `feature/mode-ports` (not merged).
+
+
 
 ### 📥🗿 Geometry Importing & Embedded Boundaries
 

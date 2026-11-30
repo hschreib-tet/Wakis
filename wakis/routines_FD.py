@@ -1,8 +1,11 @@
 import time
 
 import numpy as np
+import scipy.sparse as sp
 from scipy.constants import c as c_light
-from scipy.sparse.linalg import spsolve
+from scipy.constants import epsilon_0 as eps_0
+from scipy.constants import mu_0
+from scipy.sparse.linalg import LinearOperator, eigs, splu, spsolve
 from tqdm import tqdm
 
 from .field import Field
@@ -405,6 +408,151 @@ class RoutinesFDMixin:
         plane = np.arange(self.Nx * self.Ny) + k * self.Nx * self.Ny
         return np.concatenate([plane + axis * self.N for axis in range(3)])
 
+    def _layer_blocks(self, A, plane):
+        """
+        Coupling blocks of z layer ``plane`` in a z-uniform guide.
+
+        Returns the active-DOF mask of the layer and the blocks
+        B_-1, B_0, B_+1 of A that couple its rows to layers plane - 1, plane,
+        plane + 1. The guide must be uniform at the plane: the rows of the
+        next layer towards the domain centre must have the same active DOFs
+        and blocks; otherwise a ValueError is raised.
+        """
+        reduced = np.full(3 * self.N, -1)
+        reduced[self.free_E_idx] = np.arange(len(self.free_E_idx))
+        inner = plane + 1 if plane < self.Nz // 2 else plane - 1
+        index = {
+            m: reduced[self._layer_dofs(m)]
+            for m in range(min(plane, inner) - 1, max(plane, inner) + 2)
+        }
+        active = index[plane] >= 0
+        for m, rows in index.items():
+            if not np.array_equal(rows >= 0, active):
+                raise ValueError(
+                    f"z layer {plane} needs a uniform guide: the active electric "
+                    f"DOFs of layer {m} differ. Extend the straight pipe."
+                )
+        index = {m: rows[active] for m, rows in index.items()}
+
+        def blocks(m):
+            return [A[index[m]][:, index[m + shift]] for shift in (-1, 0, 1)]
+
+        plane_blocks = blocks(plane)
+        scale = abs(plane_blocks[1]).max()
+        for block, inner_block in zip(plane_blocks, blocks(inner)):
+            if abs(block - inner_block).max() > 1e-10 * scale:
+                raise ValueError(
+                    f"z layer {plane} needs a uniform guide: the FIT operator "
+                    f"differs between layers {plane} and {inner}. Extend the "
+                    "straight pipe."
+                )
+        return active, plane_blocks
+
+    def solve_modes(self, frequency, z, n_modes=2):
+        """
+        Waveguide modes of the z-uniform guide at the z node nearest to ``z``.
+
+        In a guide that is uniform along z, a source-free field with the
+        Bloch form e_m = phi^m e_hat in z layer m solves the rows of one
+        layer if (B_-1 + phi B_0 + phi^2 B_+1) e_hat = 0, with the blocks of
+        the solver's A(omega) (``_layer_blocks``). This quadratic eigenvalue
+        problem is solved on the port plane only, linearized to twice its
+        size, for the eigenvalues phi nearest to exp(-j k_max dz), where
+        k_max is the largest plane-wave wavenumber in the plane. The modes
+        are thus exact discrete modes of the 3D operator, including conformal
+        cuts, materials and SIBC; they include evanescent and lossy modes.
+
+        Parameters
+        ----------
+        frequency : float
+            Frequency [Hz].
+        z : float
+            Position of the port plane [m]; the nearest z node is used.
+        n_modes : int, optional
+            Number of forward modes to return. Default 2.
+
+        Returns
+        -------
+        list of dict
+            Forward modes (decaying or propagating along +z), sorted by
+            decreasing Re(beta), each with ``beta`` [1/m] (complex, from
+            phi = exp(-j beta dz)), ``neff`` = beta / k0, ``phi``, ``layer``
+            (z index) and ``e`` (grid voltages of the layer, full vector of
+            shape (3*N,), largest entry real).
+        """
+        omega = 2.0 * np.pi * frequency
+        plane = int(np.argmin(np.abs(self.z - z)))
+        A = self.build_system_matrix(omega)
+        active, (B_m, B_0, B_p) = self._layer_blocks(A, plane)
+        dz = self.z[plane + 1] - self.z[plane]
+
+        # Linearization: [0 I; -B_m -B_0] x = phi [I 0; 0 B_p] x, x = [e; phi e].
+        n = B_0.shape[0]
+        eye = sp.identity(n, format="csc")
+        zero = sp.csc_matrix((n, n))
+        L = sp.bmat([[zero, eye], [-B_m, -B_0]], format="csc")
+        M = sp.bmat([[eye, zero], [zero, B_p]], format="csc")
+
+        # Shift-invert about the fastest possible forward wave, which finds
+        # the lowest-order propagating modes, and about phi = 1 (cutoff),
+        # which finds the modes near cutoff on both sides.
+        index = self._layer_dofs(plane)[active]
+        speed2 = self.ieps.toarray()[index] * self.imu.toarray()[index] * eps_0 * mu_0
+        n_max = np.sqrt(np.max(1.0 / np.abs(speed2[speed2 != 0])))
+        n_eig = min(4 * n_modes + 4, 2 * n - 2)
+        phis, vectors = [], []
+        for sigma in (np.exp(-1j * n_max * omega / c_light * dz), 1.0):
+            lu = splu((L - sigma * M).tocsc())
+            op = LinearOperator(
+                L.shape, matvec=lambda x, lu=lu: lu.solve(M @ x), dtype=complex
+            )
+            nu, x = eigs(op, k=n_eig, which="LM")
+            phis.append(sigma + 1.0 / nu)
+            vectors.append(x[:n])
+        phis, vectors = np.concatenate(phis), np.hstack(vectors)
+        # The singular blocks add unphysical eigenvalues phi = 0 and infinity.
+        keep = (np.abs(phis) > 1e-6) & (np.abs(phis) < 1e6)
+        phis, vectors = phis[keep], vectors[:, keep]
+        # Both shifts may find the same mode, and degenerate modes share phi:
+        # keep an orthonormal basis of the eigenvectors of each distinct phi.
+        groups = {}
+        for phi, vector in zip(phis, vectors.T):
+            key = next((g for g in groups if abs(g - phi) < 1e-8 * abs(phi)), phi)
+            groups.setdefault(key, []).append(vector / np.linalg.norm(vector))
+        phis, vectors = [], []
+        for phi, group in groups.items():
+            u, sv, _ = np.linalg.svd(np.column_stack(group), full_matrices=False)
+            for vector in u[:, sv > 1e-6 * sv[0]].T:
+                phis.append(phi)
+                vectors.append(vector)
+        vectors = np.column_stack(vectors)
+
+        k0 = omega / c_light
+        modes = []
+        for phi, vector in zip(phis, vectors.T):
+            beta = 1j * np.log(phi) / dz
+            # Forward: decaying (Im beta < 0) or propagating with Re beta > 0.
+            if abs(abs(phi) - 1.0) > 1e-8 and beta.imag > 0:
+                continue
+            if abs(abs(phi) - 1.0) <= 1e-8 and beta.real <= 0:
+                continue
+            e = np.zeros(3 * self.N, dtype=np.complex128)
+            e[index] = vector
+            peak = e[np.argmax(np.abs(e))]
+            e *= abs(peak) / peak
+            modes.append(
+                {"beta": beta, "neff": beta / k0, "phi": phi, "layer": plane, "e": e}
+            )
+
+        # Propagating modes by decreasing beta, then evanescent ones by
+        # increasing attenuation.
+        def order(mode):
+            propagating = abs(abs(mode["phi"]) - 1.0) <= 1e-8
+            return (0, -mode["beta"].real) if propagating else (1, -mode["beta"].imag)
+
+        modes.sort(key=order)
+        return modes[:n_modes]
+
     def _pipe_beam_field(self, A, plane, k, ixs, iys, current, layers):
         """
         Discrete beam field of the uniform pipe at a TF/SF plane.
@@ -443,36 +591,7 @@ class RoutinesFDMixin:
         e_inc : ndarray
             Full electric vector, shape (3*N,), nonzero on ``layers``.
         """
-        reduced = np.full(3 * self.N, -1)
-        reduced[self.free_E_idx] = np.arange(len(self.free_E_idx))
-        inner = plane + 1 if plane < self.Nz // 2 else plane - 1
-        index = {
-            m: reduced[self._layer_dofs(m)]
-            for m in range(min(plane, inner) - 1, max(plane, inner) + 2)
-        }
-        active = index[plane] >= 0
-        for m, rows in index.items():
-            if not np.array_equal(rows >= 0, active):
-                raise ValueError(
-                    f"TF/SF plane at z layer {plane} needs a uniform pipe: the "
-                    f"active electric DOFs of layer {m} differ. Extend the "
-                    "straight pipe in front of the CPML."
-                )
-        index = {m: rows[active] for m, rows in index.items()}
-
-        def blocks(m):
-            return [A[index[m]][:, index[m + shift]] for shift in (-1, 0, 1)]
-
-        plane_blocks = blocks(plane)
-        scale = abs(plane_blocks[1]).max()
-        for block, inner_block in zip(plane_blocks, blocks(inner)):
-            if abs(block - inner_block).max() > 1e-10 * scale:
-                raise ValueError(
-                    f"TF/SF plane at z layer {plane} needs a uniform pipe: the "
-                    f"FIT operator differs between layers {plane} and {inner}. "
-                    "Extend the straight pipe in front of the CPML."
-                )
-
+        active, plane_blocks = self._layer_blocks(A, plane)
         dz = self.z[plane + 1] - self.z[plane]
         phi = np.exp(-1j * k * dz)
         A_slab = plane_blocks[0] / phi + plane_blocks[1] + phi * plane_blocks[2]

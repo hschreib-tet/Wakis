@@ -190,7 +190,7 @@ def test_cpml_beam_needs_uniform_pipe(tmp_path):
     pv.Box(bounds=(0.004, 0.01, -0.01, 0.01, -0.2, -0.1)).triangulate().save(stl)
     solver = _pipe_solver("cpml", stl)
     wake = WakeSolver(beta=1.0, xsource=0.0, ysource=0.0, xtest=0.0, ytest=0.0)
-    with pytest.raises(ValueError, match="uniform pipe"):
+    with pytest.raises(ValueError, match="uniform guide"):
         solver.impedance_sweep(np.array([3e9]), wake=wake)
 
 
