@@ -78,7 +78,7 @@ Wakis employs a **time-domain approach** using the Finite Integration Technique 
 - Natural support for transient excitation (e.g., Gaussian bunch)
 - Efficient use of explicit solvers with GPU and MPI support
 
-This makes Wakis well-suited for impedance characterization across a **wide frequency range**, complementing frequency-domain solvers like CST or HFSS.
+This makes Wakis well-suited for impedance characterization across a **wide frequency range**, complementing frequency-domain solvers.
 
 For a broader overview of impedance modeling, see [Metral et al., 2020](https://cds.cern.ch/record/2743945).
 ```
@@ -193,6 +193,9 @@ T_00 = 0.5*(solver.E.get_abs()**2 + solver.H.get_abs()**2)
 # Inspect the 3 components of the field in one line
 solver.J.inspect()
 ```
+
+`get_abs()` averages each component to the cell centres $(x_{i+1/2}, y_{j+1/2}, z_{k+1/2})$ before taking the norm, so `E` and `H` in `T_00` refer to the same points. The centres are midpoints of the primal nodes, so the average of the two neighbouring samples is exact for linear fields and second order for smooth fields, also on non-uniform grids. An index-wise norm would combine components from different edges (E, J) or faces (H), an $O(h)$ error.
+
 
 This formulation enables stable, explicit time stepping and modular extensions to lossy media, materials, and sources.
 
@@ -524,28 +527,45 @@ This is a **staircase point classification**, without interface averaging or con
 
 **PEC consistency for TF/SF:**
 
-The injection potential and time-domain fields must share a conductor boundary. During TF/SF initialization, before material matrices and conductivity timestep limits are built, Wakis:
+The scalar incident model sets $E_z=0$, but the sampled staircase wall can
+leave longitudinal vacuum edges at nodes where the potential has a conductor
+boundary reaction. The discrete magnetic curl then drives $E_z$ on those
+edges. Longitudinal completion aligns the time-domain wall with this model.
 
-1. Marks both endpoints of every active electric edge with zero inverse permittivity.
-2. Sets inverse permittivity to zero on edges joining two marked nodes.
+During TF/SF initialization, before material matrices and conductivity timestep
+limits are built, Wakis completes **only z-directed edges throughout the domain**.
+A candidate edge needs a sampled three-edge PEC path around an adjacent $xz$
+or $yz$ face: the two transverse sides and the opposite longitudinal side.
+For example, the positive-$x$ detour requires
 
-For marked-node indicators $M_p$ and $M_q$, the second step is $M_p M_q=1\Rightarrow\varepsilon^{-1}_{pq}=0$. This preserves existing PEC edges without adding marked nodes and excludes inactive terminal storage. It prevents a grounded injection node from supporting an unconstrained longitudinal field along an extruded wall.
+$$
+\varepsilon^{-1}_{x,i,j,k}=0,\qquad
+\varepsilon^{-1}_{z,i+1,j,k}=0,\qquad
+\varepsilon^{-1}_{x,i,j,k+1}=0.
+$$
 
-**Direct-source simulations do not apply this correction.** Stored masks, permeability, and conductivity remain unchanged. The effective PEC wall can extend by a neighboring edge: resolve narrow gaps and check curved walls under mesh refinement.
+The three other transverse neighbours supply equivalent alternatives. All
+conditions use the original sampled edges; newly completed edges do not
+propagate completion to further neighbours.
 
-Completion currently applies throughout the domain, rather than only at the
-injection planes. Restricting it to transverse edges on those planes and
-longitudinal edges touching them restores a spurious transverse DC impedance
-of approximately 119 Ω in the coarse straight-pipe regression
-(`test_straight_pipe_wake`, both meshing methods and precisions). With this
-sampling and injection formulation, unconstrained longitudinal wall edges in
-the interior also matter. Plane-only completion therefore requires a separate
-change to the wall/injection discretization; it is not an equivalent reduction
-of the current correction. The global correction can close narrow gaps away
-from injection planes, so TF/SF and direct-source material assignments should
-not be assumed identical.
+This rule never joins separate sampled conductors because an existing PEC path
+already connects the candidate's endpoints. It is more conservative than global
+connectivity: longer or remote paths do not authorize completion.
+Only Boolean masks for one adjacent pair of transverse planes are needed,
+using auxiliary storage proportional to $N_xN_y$. No connectivity graph or
+component labels are constructed for completion. Transverse inverse-permittivity
+coefficients, material masks, permeability, conductivity, and inactive terminal
+storage remain unchanged. **Direct-source simulations do not apply completion.**
 
-This completion rule is a **Wakis adaptation**. The underlying edge/node representation and discrete gradient/curl identities follow [Clemens and Weiland (2001)](https://doi.org/10.2528/PIER00080103).
+Completion still changes the effective longitudinal PEC wall. It can close a
+sampled vacuum or dielectric edge with an existing three-edge PEC detour,
+including a slot in a connected conductor. It cannot reconstruct
+unresolved geometry or guarantee preservation of every physical gap. Refine
+narrow features and do not assume identical TF/SF and direct-source materials.
+
+This completion rule is a **Wakis adaptation**. The underlying edge/node
+representation and discrete gradient/curl identities follow
+[Clemens and Weiland (2001)](https://doi.org/10.2528/PIER00080103).
 
 | STL geometry | Imported material mask |
 | ----- | ---- |
@@ -566,12 +586,12 @@ $$
 = -\sum_{e \in \partial f} \pm\, \lambda_e L_e\, e_e ,
 $$
 
-i.e. $\mathbf{D}_s$ and $\mathbf{D}_A$ in Eq. (3a)–(3b) are replaced by their cut values, while the dual metric keeps its grid values [Dey and Mittra, 1997](https://doi.org/10.1109/75.622536). Electric DOFs on edges inside a conductor are removed ($\varepsilon^{-1} = 0$).
+i.e. $\mathbf{D}_s$ and $\mathbf{D}_A$ in Eq. (3a)–(3b) are replaced by their cut values, while the dual metric keeps its grid values [Dey and Mittra, 1997](https://doi.org/10.1109/75.622536). A cut edge takes the series value $\left(\sum_r f_r/\varepsilon_r\right)^{-1} \lambda_e$ over its parts $r$ in normal materials, with length fractions $f_r$ summing to $\lambda_e$ (Wakis adaptation; for a single normal part, its material). Electric DOFs on edges without a part outside the conductor are removed ($\varepsilon^{-1} = 0$). This follows the measured parts, not the end nodes: an edge between two conductor nodes stays open across a gap thinner than a cell.
 
 **Small cut cells.** A face with a small free area limits the stable time step. Its local limit is approximately $\Delta t_f = \sqrt{a_f / \max_{e \in \partial f} \lambda_e}\;\Delta t_f^\text{Yee}$, which has no lower bound as $a_f \rightarrow 0$ [Benkler et al., 2006](https://doi.org/10.1109/TAP.2006.875909). Benkler et al. fix the time step beforehand and raise $a_f$ on every face that would violate it. Wakis offers a simplified form of this with `conformal_stabilization="area_floor"`:
 
 - **Area floor:** faces cut by a conductor use at least the area fraction $a_\text{min}$ (`conformal_stabilization_fraction`, default 0.1). Unlike in Benkler et al., the floor is a constant and is not derived from the time step.
-- **Short-edge elimination (Wakis addition):** cut edges with $\lambda_e < \lambda_\text{min}$ (`conformal_min_edge_fraction`) are treated as inside the conductor. Without this rule, a raised face bounded by nearly covered edges forms spurious low-frequency modes.
+- **Short-edge elimination (Wakis addition):** cut edges with $\lambda_e < \lambda_\text{min}$ (`conformal_min_edge_fraction`) are treated as inside the conductor. Without this rule, a raised face bounded by nearly covered edges forms spurious low-frequency modes. This also closes gaps narrower than $\lambda_\text{min}$ of a cell.
 
 The floor does not guarantee the per-face criterion above for every face at the default `cfln=0.5`. `solver.compute_stable_timestep()` computes the exact stability limit of the assembled operators and reports whether the chosen time step is stable.
 
@@ -583,7 +603,9 @@ $$
 
 with the harmonic average $\varepsilon_\perp$ along the primal edge and the area-weighted arithmetic average $\varepsilon_\parallel$ over its dual face ($\sigma$ likewise, $\mu$ with primal and dual exchanged). It is the diagonal of the inverse of the smoothing tensor of [Farjadpour et al., 2006](https://doi.org/10.1364/OL.31.002972), $\tilde\varepsilon^{-1} = \mathbf{P}\langle\varepsilon^{-1}\rangle + (\mathbf{1}-\mathbf{P})\langle\varepsilon\rangle^{-1}$, with the averages taken along the edge and over the dual face instead of a voxel. Farjadpour et al. show that neglecting the off-diagonal terms loses the quadratic convergence at interfaces oblique to the grid.
 
-**Limits.** At most one interface per edge is represented; thinner structures are reported as `thin feature` in a warning, and edges where the STL crossings disagree with the point classification (e.g. open surfaces) as `inconsistent`. `solver.plot_mesh_materials()` marks both. Off-diagonal material terms are neglected, and SIBC is not yet supported in conformal mode.
+**Geometry data.** The geometry engine (`conformal_method`) describes every cut edge and face by its parts in each region, with their length or area fractions and the interface normal; the metrics and materials above are computed from these fractions alone. An edge can therefore hold several interfaces: a layer thinner than a cell, even one between two node planes, enters $\lambda_e$ and the harmonic average $\varepsilon_\perp = \left(\sum_r f_r/\varepsilon_r\right)^{-1}$ along the edge with its length fraction $f_r$. Only pieces shorter than 10 % of an edge between the surfaces of two different solids are removed, since they arise from coincident walls (the same wall triangulated twice). A region holding more than half of an edge holds its midpoint, which gives the material of an uncut dual face crossed by a cut edge.
+
+**Limits.** The face areas use the straight line between the cut points of the face edges, i.e. at most one interface per edge; a face pierced by an edge or tip of a solid, or crossed by two separate pieces of a surface, gets an approximate area. Faces around a gap between two conductor nodes would therefore keep their full area, so a normal layer inside such an edge is not listed and the gap stays closed. Edges with thinner structures are reported as `thin feature` in a warning, and edges where the STL crossings disagree with the point classification (e.g. open surfaces) as `inconsistent`. `solver.plot_mesh_materials()` marks both. Dual edges are only traced between normal materials whose end nodes differ, so a layer inside a dual edge, or a dual edge passing through a solid with both end nodes outside it, is not seen and not reported. Off-diagonal material terms are neglected, and SIBC is not yet supported in conformal mode.
 
 ### Surface impedance boundary condition (SIBC)
 
@@ -640,31 +662,61 @@ w_\parallel(\mathbf r_s,\mathbf r_t,s)
 E_z(\mathbf r_t,z,t=(z+s)/v)\,dz ,
 $$
 
-while the transverse component contains the transverse Lorentz force. Both
-are quoted in $\mathrm{V/C}$, or more commonly $\mathrm{V/pC}$. A test charge
+while the transverse component is given by the transverse Lorentz force,
+
+$$
+\mathbf w_\perp(\mathbf r_s,\mathbf r_t,s)
+=\frac{1}{q_s}\int_{-\infty}^{\infty}
+\left[\mathbf E_\perp(\mathbf r_t,z,t)
++v\,\mathbf e_z\times\mathbf B(\mathbf r_t,z,t)\right]
+_{t=(z+s)/v}\,dz .
+$$
+
+Wakis does not integrate the transverse Lorentz force directly; it obtains
+$\mathbf W_\perp$ from $W_\parallel$ with the Panofsky–Wenzel theorem,
+$\mathbf W_\perp(s)=-\nabla_\perp\int_{-\infty}^{s}W_\parallel(s')\,ds'$
+($\partial_s\mathbf W_\perp=-\nabla_\perp W_\parallel$), in
+`WakeSolver.calc_trans_WP`.
+Both are quoted in $\mathrm{V/C}$, or more commonly $\mathrm{V/pC}$. A test charge
 $q_t$ receives an integrated voltage $q_s w$ and an energy change proportional
 to $q_tq_s w$; the sign depends on the charge and wake conventions.
 
 A simulation uses a finite bunch rather than a point source. Let
-$\lambda(s)$ be its **charge-normalized longitudinal profile**,
+$\lambda(s)$ be its **charge-normalized longitudinal profile** (by default a
+Gaussian $\lambda(s)=\frac{1}{\sqrt{2\pi}\sigma_z}\exp[-s^2/(2\sigma_z^2)]$ in
+`WakeSolver`),
 
 $$
 \int_{-\infty}^{\infty}\lambda(s)\,ds=1,
 \qquad [\lambda]=\mathrm{m}^{-1}.
 $$
 
-The resulting **wake potential** is the convolution
+The resulting **wake potential** is the convolution of the wake function with
+the normalized bunch distribution,
 
 $$
-W_{\parallel,\perp}(s)
+W_{\parallel,\perp}(\mathbf r_s,\mathbf r_t,s)
 =\int_{-\infty}^{\infty}
-w_{\parallel,\perp}(s-s')\lambda(s')\,ds'.
+w_{\parallel,\perp}(\mathbf r_s,\mathbf r_t,s')\,\lambda(s-s')\,ds'
+=\int_{-\infty}^{\infty}
+w_{\parallel,\perp}(\mathbf r_s,\mathbf r_t,s-s')\,\lambda(s')\,ds'.
 $$
 
-Thus $w$ denotes the point-charge response and $W$ the response to the bunch
-profile. `WakeSolver.WP`, `WPx`, and `WPy` store the latter in
+By linearity of Maxwell's equations, integrating the longitudinal electric
+field $E_z$ generated by the distributed bunch of total charge $q$ along the
+test trajectory directly yields the longitudinal wake potential:
+
+$$
+W_\parallel(\mathbf r_s,\mathbf r_t,s)
+=\frac{1}{q}\int_{-\infty}^{\infty}
+E_z(\mathbf r_t,z,t=(z+s)/v)\,dz .
+$$
+
+Thus $w$ denotes the point-charge Green's function and $W$ the response to the
+bunch profile. `WakeSolver.WP`, `WPx`, and `WPy` store the latter in
 $\mathrm{V/pC}$. This distinction follows the definitions in
-[Teofili et al., *Phys. Rev. Accel. Beams* **24**, 041001 (2021)](https://doi.org/10.1103/PhysRevAccelBeams.24.041001).
+M. Dohlus and R. Wanzenberg, "An Introduction to Wake Fields and Impedances", in *Proceedings of the CAS-CERN Accelerator School: Intensity Limitations in Particle Beams*, Geneva, 2–11 November 2015, ed. W. Herr, CERN Yellow Reports: School Proceedings, Vol. 3/2017, CERN-2017-006-SP, pp. 15–41, https://doi.org/10.23730/CYRSP-2017-003.15 and
+L. Teofili, P. Arpaia, F. Giordano, I. Lamas, G. Rumolo, B. Salvant, C. Zannini, and M. Migliorati, "Wake-function, impedance, and energy loss determination for two countermoving particle beams," Phys. Rev. Accel. Beams 24, 041001 (2021), https://doi.org/10.1103/PhysRevAccelBeams.24.041001.
 
 On the symmetric Wakis grid, the longitudinal electric field and beam current are
 located at $(x_i,y_j,z_{k+1/2})$, where
@@ -735,9 +787,13 @@ integration path.
 
 ### 🔁 From Wake to Impedance
 
-Given the bunch profile $\lambda(s)$ and wake potential $W(s)$, Wakis obtains
-the point-charge impedance by deconvolution. Define the spatial Fourier
-transform
+The beam-coupling impedance is the Fourier transform of the point-charge wake
+function. Because $W_{\parallel,\perp}=w_{\parallel,\perp}*\lambda$, the
+convolution theorem gives
+$\widetilde W_{\parallel,\perp}(f)=\widetilde w_{\parallel,\perp}(f)\,\widetilde\lambda(f)$,
+so Wakis recovers the point-charge impedance from the bunch wake potential
+$W(s)$ and normalized bunch profile $\lambda(s)$ by deconvolution. Define the
+spatial Fourier transform
 
 $$
 \widetilde g(f)=\int_{-\infty}^{\infty}
@@ -750,14 +806,20 @@ With the Wakis sign convention, the impedances are
 - **Longitudinal impedance** in $\Omega$:
 
 $$
-Z_\parallel(f)=-\frac{\widetilde W_\parallel(f)}
+Z_\parallel(f)
+=-\frac{1}{v}\int_{-\infty}^{\infty}w_\parallel(s)e^{-i2\pi f s/v}\,ds
+=-\frac{\widetilde w_\parallel(f)}{v}
+=-\frac{\widetilde W_\parallel(f)}
 {v\,\widetilde\lambda(f)}
 $$
 
 - **Transverse impedance of the simulated offset** in $\Omega$:
 
 $$
-Z_{\perp,\alpha}(f)=i\frac{\widetilde W_{\perp,\alpha}(f)}
+Z_{\perp,\alpha}(f)
+=\frac{i}{v}\int_{-\infty}^{\infty}w_{\perp,\alpha}(s)e^{-i2\pi f s/v}\,ds
+=i\frac{\widetilde w_{\perp,\alpha}(f)}{v}
+=i\frac{\widetilde W_{\perp,\alpha}(f)}
 {v\,\widetilde\lambda(f)},
 \qquad \alpha=x,y.
 $$
@@ -813,7 +875,6 @@ then not be interpreted as a pure dipolar coefficient.
 
 The wake and impedance analysis is performed within the `WakeSolver` class in `Wakesolver.py`. Even if this module is tailored for Wakis, it is completely modular and can be used with other EM solvers besides Wakis' `SolverFIT3D` output:
 - It has been tested with **WarpX** EM fields. WarpX is a powerful open-source PIC solver for full 3D EM fields
-- It has been benchmarked with **CST** Wakefield solver, using both EM field ouput (time-domain field monitors) and calculated wake potential and impedance. > See the full wake analysis benchmark in [IPAC'23 proceedings, E. de la Fuente](https://doi.org/10.18429/JACoW-IPAC2023-WEPL170).
 - **Interoperability**: Wakis can read field maps in HDF5, CSV, or NumPy format
 - **Subvolume extraction** and interpolation are supported for field-based post-processing
 ```

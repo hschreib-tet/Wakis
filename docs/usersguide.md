@@ -85,7 +85,7 @@ Each Field stores `3 * Nx * Ny * Nz` values, one block per component. Both masks
 
 **Material assignment:** later solids take precedence in overlaps; other samples retain the background material. Piecewise constant scalar permeability is supported.
 
-**TF/SF only:** PEC constraints are completed between marked conductor nodes to match the injection potential. This can extend the staircase wall by a neighboring edge. Direct-source simulations retain the sampled coefficients. Check curved walls and narrow gaps under mesh refinement.
+**TF/SF only:** only longitudinal (z-directed) PEC edges are completed, using an existing three-edge PEC path around an adjacent grid face. This cannot join separate sampled conductors; transverse coefficients and stored masks remain unchanged. The longitudinal staircase wall can still extend locally, including across a slot in a connected conductor. Direct-source simulations retain the sampled coefficients. Check curved walls and narrow gaps under mesh refinement.
 
 **Thin material features:** grid construction prints one `[!]` diagnostic per solid, reporting the
 number of edges whose midpoint is inside a solid while both endpoint nodes are
@@ -216,7 +216,8 @@ grid = GridFIT3D(xmin, xmax, ymin, ymax, zmin, zmax,
 
 - `stl_material_types` tells the grid which solids are PEC walls; solids with the `'pec'` material are detected automatically. `bg_material_type` must match the `bg` passed to `SolverFIT3D`; if it is omitted, the grid treats the background as a normal material, so set it to `'pec'` for a PEC background.
 - Very small cut cells at PEC walls lower the stable timestep. `conformal_stabilization='area_floor'` limits this and is recommended whenever PEC walls cut through the cells.
-- Structures thinner than a cell and inconsistent STL crossings (e.g. open surfaces) are reported in a warning; `solver.plot_mesh_materials()` shows where they are.
+- Layers thinner than a cell enter the cut edge lengths and the averaged materials along the edges, but the face areas use at most one interface per edge. Such structures and inconsistent STL crossings (e.g. open surfaces) are reported in a warning; `solver.plot_mesh_materials()` shows where they are.
+- `conformal_method` selects how the intersections are computed; the default `'raytracing'` intersects the grid lines exactly with the STL triangles.
 - SIBC is not yet supported in conformal mode.
 
 The notebook `004_Conformal-geometry.ipynb` walks through a complete example and compares it with the staircase geometry.
@@ -287,8 +288,10 @@ ix, iy = Nx//2, Ny//2
 solver.J[ix, iy, :,'y']
 
 # get the absolute value of the electric field
-E_abs = solver.E.get_abs() #size [Nx, Ny, Nz]
+E_abs = solver.E.get_abs() #size [Nx-1, Ny-1, Nz-1], at the cell centres
 ```
+
+The three components stored at index `(i, j, k)` of the staggered FIT grid sit at different points. Fields that carry coordinates (the solver attaches them to `E`, `H`, `J` and the material fields) are therefore averaged to the physical cell centres `(grid.tx[1:-1], grid.ty[1:-1], grid.tz[1:-1])` before the norm is taken; terminal ghost storage is excluded. A `Field` created without coordinates keeps the index-wise norm, of size `[Nx, Ny, Nz]`. Indexing with `'abs'` (e.g. `solver.E[ix, iy, :, 'abs']`) still uses the storage layout.
 
 The `inspect()` and `inspect3D()` methods allow quick visualization of field values:
 ``` python
@@ -341,7 +344,8 @@ The plane normal selects the tensor component (an $x$-normal plane shows the $x$
 # static view of the dual z-plane with index 10
 fig, ax = solver.plot_mesh_materials(grid_type="dual", normal="z", index=10, quantity="eps")
 
-# interactive: buttons for the normal (and quantity), slider for the plane
+# interactive: buttons for the material (mu: primal grid, eps/sigma: dual
+# grid) and the normal, slider for the plane (redraws when released)
 # (in Jupyter, enable an interactive backend first: %matplotlib widget)
 fig, ax = solver.plot_mesh_materials(grid_type="primal", interactive=True)
 ```
@@ -783,9 +787,6 @@ ax[1].set_xlim((0, 2.0))
 To compute the power loss, we need to fill the `Impedance` class with the impedance data of the accelerator device under study:
 ```python
 Z = bihc.Impedance(f=wake30.f, Z=wake30.Z)
-
-# To load a CST file instead, use:
-# Z = bihc.Impedance(CST_file='impedance.txt')
 ```
 
 ### Power loss calculation, 1 beam case
