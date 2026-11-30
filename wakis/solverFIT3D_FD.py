@@ -4,6 +4,7 @@
 # ########################################### #
 
 import numpy as np
+from scipy.constants import epsilon_0 as eps_0
 from scipy.sparse import diags
 from scipy.sparse.linalg import eigsh, spsolve
 
@@ -16,6 +17,9 @@ class SolverFIT3D_FD(
     RoutinesFDMixin,
     SolverFIT3D,
 ):
+    # CPML faces become a complex coordinate stretch (_pml_scaling).
+    time_domain = False
+
     def __init__(self, *args, **kwargs):
         bc_low = kwargs.get(
             "bc_low",
@@ -33,6 +37,7 @@ class SolverFIT3D_FD(
             "electric",
             "pmc",
             "magnetic",
+            "cpml",
         }
 
         requested_bcs = {bc.lower() for bc in (*bc_low, *bc_high)}
@@ -42,7 +47,7 @@ class SolverFIT3D_FD(
         if unsupported_bcs:
             raise NotImplementedError(
                 "SolverFIT3D_FD currently supports only "
-                "Periodic, PEC/Electric and PMC/Magnetic "
+                "Periodic, PEC/Electric, PMC/Magnetic and CPML "
                 f"boundary conditions. Unsupported: "
                 f"{sorted(unsupported_bcs)}"
             )
@@ -52,6 +57,15 @@ class SolverFIT3D_FD(
         self._build_active_e_dofs()
         self._assemble_fd_operators()
         self._build_sibc_geometry()
+
+        if self.has_sibc and self.activate_cpml:
+            # Any omega > 0 marks the same stretched faces.
+            _, lam_H = self._pml_scaling(2 * np.pi * self.fmax)
+            if np.any(self.sibc_g[lam_H != 1.0] > 0):
+                raise NotImplementedError(
+                    "SIBC walls inside the CPML layers are not supported; "
+                    "end the SIBC geometry before the CPML interface."
+                )
 
     def _build_active_e_dofs(self):
         """Build active electric DOFs from material, boundary and geometry.
@@ -321,6 +335,55 @@ class SolverFIT3D_FD(
             raise RuntimeError("Non-finite or zero D_Zs diagonal")
         return D
 
+    def _pml_scaling(self, omega):
+        """
+        Diagonal CPML scalings of the electric and magnetic material matrices.
+
+        Each CPML face stretches its normal coordinate w by the complex
+        factor s_w = kappa_w + sigma_w / (alpha_w + j omega eps_0) for
+        exp(+j omega t), with the profiles of ``_initialize_CPML``. In FIT
+        the stretch makes every edge length complex, s_w dw, sampled at the
+        edge midpoint: primal edges at the half-point profiles (``tkappa``,
+        ...) and dual edges at the nodes (``kappa``, ...). Hence
+
+            Meps_u = eps tA_u / L_u  scales with  s_v s_w / s_u,
+            Mnu_u  = tL_u / (mu A_u) scales with  s_u / (s_v s_w),
+
+        and the unknown e becomes the voltage along the stretched edge,
+        equal to the physical voltage outside the layers, where s = 1.
+        The scaled system stays complex symmetric.
+
+        Parameters
+        ----------
+        omega : float
+            Angular frequency [rad/s].
+
+        Returns
+        -------
+        lam_E, lam_H : ndarray
+            Complex factors s_v s_w / s_u on the full electric and magnetic
+            spaces, shape (3*N,); Meps is multiplied by lam_E, Mnu divided
+            by lam_H.
+        """
+        s_node = self.kappa.toarray() + self.sigmaPml.toarray() / (
+            self.alpha.toarray() + 1j * omega * eps_0
+        )
+        s_half = self.tkappa.toarray() + self.tsigmaPml.toarray() / (
+            self.talpha.toarray() + 1j * omega * eps_0
+        )
+        s_node = s_node.reshape(3, self.N)
+        s_half = s_half.reshape(3, self.N)
+
+        # E_u lies at the midpoint of a primal edge along u and at the nodes
+        # across it; H_u at a node along u and at the half points across it.
+        lam_E = np.empty((3, self.N), dtype=np.complex128)
+        lam_H = np.empty((3, self.N), dtype=np.complex128)
+        for u in range(3):
+            v, w = [a for a in range(3) if a != u]
+            lam_E[u] = s_node[v] * s_node[w] / s_half[u]
+            lam_H[u] = s_half[v] * s_half[w] / s_node[u]
+        return lam_E.ravel(), lam_H.ravel()
+
     def build_system_matrix(
         self,
         omega,
@@ -334,6 +397,10 @@ class SolverFIT3D_FD(
                 = Msigma
                 + j*omega*Meps
                 + 1/(j*omega) * SL
+
+        With CPML faces, Msigma + j*omega*Meps is multiplied by lam_E and
+        the reluctance in SL divided by lam_H (see ``_pml_scaling``); with
+        SIBC walls the reluctance is divided by D_Zs.
         """
 
         omega = float(omega)
@@ -344,16 +411,21 @@ class SolverFIT3D_FD(
         if omega <= 0.0:
             raise ValueError("omega must be greater than zero.")
 
+        mass = self.Msigma + 1j * omega * self.Meps
+        mnu_eff = self.Mnu.diagonal()
         if self.has_sibc:
-            D = self._build_sibc_diagonal(omega)
-            mnu_eff = self.Mnu.diagonal() / D
-            stiffness = (self.C_red.transpose() @ diags(mnu_eff) @ self.C_red).tocsr()
+            mnu_eff = mnu_eff / self._build_sibc_diagonal(omega)
+        if self.activate_cpml:
+            lam_E, lam_H = self._pml_scaling(omega)
+            mass = diags(lam_E[self.free_E_idx]) @ mass
+            mnu_eff = mnu_eff / lam_H
+
+        if self.has_sibc or self.activate_cpml:
+            stiffness = self.C_red.transpose() @ diags(mnu_eff) @ self.C_red
         else:
             stiffness = self.SL
 
-        return (
-            self.Msigma + 1j * omega * self.Meps + 1.0 / (1j * omega) * stiffness
-        ).tocsr()
+        return (mass + 1.0 / (1j * omega) * stiffness).tocsr()
 
     def solve(self, omega, source):
         """
@@ -448,6 +520,11 @@ class SolverFIT3D_FD(
         if self.has_sibc:
             raise NotImplementedError(
                 "Frequency-dependent SIBC is not supported by the lossless eigenmode solver."
+            )
+        if self.activate_cpml:
+            raise NotImplementedError(
+                "CPML makes the eigenvalue problem frequency dependent; "
+                "it is not supported by the lossless eigenmode solver."
             )
 
         # ----------------------------------------------------------

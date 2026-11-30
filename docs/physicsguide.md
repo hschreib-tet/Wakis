@@ -487,6 +487,34 @@ also preserves this placement on nonuniform meshes.
 
 CPML is therefore distinct from the scalar `pml` path: it does not modify the bulk material conductivity tensor to absorb waves, and its auxiliary convolution fields make it the preferred absorbing boundary for the beam and TF/SF workflows. As with all finite layers, its practical reflection level still depends on the number of cells and the selected profile parameters.
 
+#### CPML in the frequency-domain solver
+
+In the frequency domain the stretch $s_w(\omega) = \kappa_w + \sigma_w/(\alpha_w + j\omega\varepsilon_0)$ (phasor convention $e^{+j\omega t}$) is a complex number at each position, so no convolution or auxiliary fields are needed. `SolverFIT3D_FD` accepts `cpml` faces with the same parameters (`n_pml`, `kappa_max`, `alpha_max`, `sigma_factor`, `pml_exp`) and the same $\sigma$, $\kappa$, $\alpha$ profiles as the time-domain solver; the layers are backed by PEC like in time domain.
+
+Coordinate stretching replaces $\partial_w$ by $s_w^{-1}\partial_w$ [W. C. Chew and W. H. Weedon, 1994]. In FIT this is equivalent to complex edge lengths $s_w\,\Delta w$, with $s_w$ sampled at the midpoint of each edge: primal edges along $w$ use the half-point profiles, dual edges the node profiles. With $(u, v, w)$ a cyclic permutation of $(x, y, z)$, the material matrices of the $u$ components become
+
+$$
+\mathbf{M}_{\varepsilon,u} \rightarrow \frac{s_v s_w}{s_u}\,\mathbf{M}_{\varepsilon,u},
+\qquad
+\mathbf{M}_{\nu,u} \rightarrow \frac{s_u}{s_v s_w}\,\mathbf{M}_{\nu,u},
+$$
+
+with $s_u$ at the half point and $s_v$, $s_w$ at the nodes for $E_u$, and the reverse for $H_u$. The conductivity matrix is scaled like $\mathbf{M}_\varepsilon$. This is the diagonal uniaxial-PML form [S. D. Gedney, 1996]. The unknown becomes the voltage along the stretched edge, $\widehat{e}_u = s_u e_u$, which equals the physical voltage outside the layers ($s = 1$). The system matrix
+
+$$
+\mathbf{A}(\omega) = \Lambda_E\left(\mathbf{M}_\sigma + j\omega\mathbf{M}_\varepsilon\right) + \frac{1}{j\omega}\,\widetilde{\mathbf{C}}\,\mathbf{M}_\nu\Lambda_H^{-1}\mathbf{C}
+$$
+
+remains complex symmetric. It must be assembled for each frequency, since $\Lambda_E$ and $\Lambda_H$ depend on $\omega$. Wakis checks that this material form equals the stretched-derivative form (each difference along $w$ divided by $s_w$ at the position of its result) to rounding.
+
+**Limits.**
+- In a waveguide the attenuation of a propagating mode in the layer is proportional to $\beta/k_0$. It therefore vanishes at cutoff, and close to cutoff a layer of fixed thickness reflects strongly. For a TE10 wave and 10 layers, the reflection is about $2\times10^{-5}$ at $1.33\,f_c$ but $2\times10^{-3}$ at $1.07\,f_c$.
+- The geometry should be uniform along the layer normal inside the layers. For example, a beam pipe continues straight through them.
+- Not supported with CPML yet:
+  - the beam impedance sweep, because a beam current cut at the layer violates charge continuity; it needs a scattered-field beam formulation;
+  - the eigenmode solver, because the eigenproblem becomes frequency dependent;
+  - SIBC walls inside the layers.
+
 
 ### 📥🗿 Geometry Importing & Embedded Boundaries
 

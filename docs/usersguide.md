@@ -265,6 +265,13 @@ For CPML, `n_pml` counts physical cells. Electric and magnetic absorption
 profiles follow their staggered node and edge-midpoint positions, including
 on nonuniform grids; terminal storage is excluded from magnetic corrections.
 
+The frequency-domain solver `SolverFIT3D_FD` supports `pec`, `pmc`,
+`periodic` and `cpml`. Its CPML uses the same parameters and profiles as a
+complex coordinate stretch. Keep source planes outside the layers. The layers
+absorb poorly close to a waveguide cutoff. The beam impedance sweep, the
+eigenmode solver and SIBC walls inside the layers are not supported with CPML
+yet; see the [physics guide](physicsguide.md).
+
 ### Accessing `solver`'s fields, matrices and simulation parameters
 Similarly to `grid`, the solver exposes its fields and parameters as attributes. Inspect the calculated timestep with:
 

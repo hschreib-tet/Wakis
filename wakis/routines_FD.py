@@ -71,6 +71,13 @@ class RoutinesFDMixin:
         if current == 0.0:
             raise ValueError("current must be non-zero.")
 
+        # A beam current cut off at the CPML interface violates charge
+        # continuity; this needs a scattered-field beam formulation.
+        if self.activate_cpml:
+            raise NotImplementedError(
+                "The beam impedance sweep does not support CPML boundaries yet."
+            )
+
         # ----------------------------------------------------------
         # Wake / beam parameters
         # ----------------------------------------------------------

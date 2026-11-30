@@ -45,6 +45,10 @@ except ImportError:
 
 
 class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
+    # CPML faces are realised by the convolutional time recursion. The
+    # frequency-domain subclass uses the same profiles as a complex stretch.
+    time_domain = True
+
     def __init__(
         self,
         grid,
@@ -464,10 +468,11 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         if self.activate_cpml:
             if verbose:
                 print("Filling CPML parameters...")
-            self.one_step = self._one_step_cpml
-            if self.source_type != "tfsf":
-                self.source_type = "tfsf"  # Forced for CPML
-                self.update_logger(["source_type"])
+            if self.time_domain:
+                self.one_step = self._one_step_cpml
+                if self.source_type != "tfsf":
+                    self.source_type = "tfsf"  # Forced for CPML
+                    self.update_logger(["source_type"])
             self.n_pml = n_pml
             self.kappa_max = kappa_max
             self.alpha_max = alpha_max
@@ -542,7 +547,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             self.sigma.toarray(), shape=(3 * self.N, 3 * self.N), dtype=self.dtype
         )
 
-        if self.activate_cpml:
+        if self.activate_cpml and self.time_domain:
             self._initialize_CPML_matrices()  # Calculate diagonal matrices for CPML update equations
         else:
             self.tDsiDmuiDaC = self.iDa * self.iDmu * self.C * self.Ds
@@ -573,7 +578,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         if imported_mkl and not self.use_gpu:  # MKL backend for CPU
             if verbose:
                 print("Using MKL backend for time-stepping...")
-            if self.activate_cpml:
+            if self.activate_cpml and self.time_domain:
                 self._move_CPML_to_mkl()
                 self.one_step = self._one_step_cpml_mkl
             else:
@@ -592,7 +597,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             if imported_cupyx:
                 self.ieps.to_gpu()
                 self.sigma.to_gpu()
-                if self.activate_cpml:
+                if self.activate_cpml and self.time_domain:
                     self._move_CPML_to_gpu()
                 else:
                     self.tDsiDmuiDaC = gpu_sparse_mat(self.tDsiDmuiDaC)
