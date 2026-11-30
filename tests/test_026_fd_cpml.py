@@ -130,13 +130,51 @@ def test_cpml_matches_stretched_coordinates():
     )
 
 
+def _empty_pipe_impedance(length, n_z, bc):
+    """Impedance of a 2 x 2 cm PEC pipe for an on-axis beta = 1 beam."""
+    half = 0.01
+    grid = GridFIT3D(
+        -half, half, -half, half, -length / 2, length / 2, 7, 7, n_z, verbose=0
+    )
+    solver = SolverFIT3D_FD(
+        grid,
+        bc_low=["pec", "pec", bc],
+        bc_high=["pec", "pec", bc],
+        n_pml=8,
+        verbose=0,
+    )
+    # k * 0.3 m = 6 pi: consistent with z periodicity for both lengths.
+    wake = WakeSolver(beta=1.0, xsource=0.0, ysource=0.0, xtest=0.0, ytest=0.0)
+    return solver.impedance_sweep(np.array([3 * c / 0.3]), wake=wake)[1][0]
+
+
+def test_cpml_beam_empty_pipe():
+    """
+    An ultrarelativistic beam in an empty PEC pipe has no impedance in the
+    continuum. With CPML ends the beam runs between TF/SF planes. Below the
+    pipe cutoff no power may leak (real part ~ 0). The imaginary part is the
+    numerical longitudinal space-charge impedance of the FIT z dispersion,
+    proportional to the total-field length, plus a length-independent plane
+    term: its slope over the pipe length must equal Z/L of the same pipe
+    with periodic z (beam everywhere, no planes).
+    """
+    dz = 0.3 / 60
+    per_length = _empty_pipe_impedance(0.3, 61, "periodic") / 0.3
+    short = _empty_pipe_impedance(0.3, 61, "cpml")
+    long = _empty_pipe_impedance(0.6, 121, "cpml")
+
+    assert abs(short.real) < 1e-4 and abs(long.real) < 1e-4
+    np.testing.assert_allclose((long - short) / (60 * dz), per_length, rtol=1e-8)
+
+
 def test_cpml_unsupported_solves():
-    """With CPML, the lossless eigensolver and the beam sweep must raise."""
+    """With CPML the lossless eigensolver must raise, and the beam sweep for
+    beta < 1, which the TF/SF templates do not cover."""
     solver = _guide(6)
     with pytest.raises(NotImplementedError, match="CPML"):
         solver.solve_eigenmodes(n_modes=2, target_frequency=FREQUENCY)
-    with pytest.raises(NotImplementedError, match="CPML"):
+    with pytest.raises(NotImplementedError, match="beta=1"):
         solver.impedance_sweep(
             np.array([FREQUENCY]),
-            wake=WakeSolver(beta=1.0, xsource=0.01, ysource=0.0),
+            wake=WakeSolver(beta=0.9, xsource=0.01, ysource=0.0),
         )

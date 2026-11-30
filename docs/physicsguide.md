@@ -511,9 +511,18 @@ remains complex symmetric. It must be assembled for each frequency, since $\Lamb
 - In a waveguide the attenuation of a propagating mode in the layer is proportional to $\beta/k_0$. It therefore vanishes at cutoff, and close to cutoff a layer of fixed thickness reflects strongly. For a TE10 wave and 10 layers, the reflection is about $2\times10^{-5}$ at $1.33\,f_c$ but $2\times10^{-3}$ at $1.07\,f_c$.
 - The geometry should be uniform along the layer normal inside the layers. For example, a beam pipe continues straight through them.
 - Not supported with CPML yet:
-  - the beam impedance sweep, because a beam current cut at the layer violates charge continuity; it needs a scattered-field beam formulation;
   - the eigenmode solver, because the eigenproblem becomes frequency dependent;
   - SIBC walls inside the layers.
+
+**Beam with CPML.** As in time domain, a beam cut at the layer would violate charge continuity, so the beam runs only between the two TF/SF planes. In the frequency domain the TF/SF formulation is a modified right-hand side. With $\mathbf{Q}$ the diagonal mask of the total-field DOFs (transverse $E$ on and between the planes, $E_z$ on the beam edges) and $\mathbf{e}^\mathrm{inc}$ the incident beam field,
+
+$$
+\mathbf{A}\,\mathbf{e} = -\mathbf{Q}\,\mathbf{j} + \left(\mathbf{A}\mathbf{Q} - \mathbf{Q}\mathbf{A}\right)\mathbf{e}^\mathrm{inc}.
+$$
+
+The commutator is nonzero only on DOFs coupled across a plane. The solution is the total field between the planes and the scattered field outside, and the impedance is integrated between the planes. The incident field uses the time-domain transverse templates (2D Poisson solve on each plane, $\mathbf{H} = \hat{z}\times\mathbf{E}/Z_0$) with the phase $e^{-jkz}$, so the same assumptions hold: $\beta = 1$ and a straight vacuum pipe at both planes.
+
+**Numerical longitudinal space charge.** On the FIT grid a free wave propagates with the discrete wavenumber $(2/\Delta z)\sin(k_z\Delta z/2)$ instead of $k_z$. A beam at exactly $v = c$ is therefore not synchronous with the waves it drives, and its field acquires a small $E_z$. In a uniform pipe this gives a purely reactive impedance per unit length. It behaves like a space-charge impedance with an effective $1/\gamma^2 \approx (k\Delta z)^2/12$, i.e. it is proportional to $k^3\Delta z^2$. This holds for every $v = c$ sweep, with or without CPML; the time-domain scheme has an analogous error that also depends on the time step. In a 2 × 2 cm pipe with $\Delta z = 3.75$ mm it is about 57 Ω/m at 3 GHz. Because the TEM template has no $E_z$, the TF/SF planes add a small length-independent reactive term (a few Ω there) and, above the first cutoff of a beam-excited mode, a small leakage into the real part.
 
 
 ### 📥🗿 Geometry Importing & Embedded Boundaries

@@ -5,6 +5,7 @@ from scipy.constants import c as c_light
 from tqdm import tqdm
 
 from .field import Field
+from .sources.beam import Beam
 
 
 class RoutinesFDMixin:
@@ -18,6 +19,13 @@ class RoutinesFDMixin:
         """
         Compute the longitudinal beam-coupling impedance directly
         in the frequency domain.
+
+        With a CPML face in z the beam runs only between the time-domain
+        TF/SF planes (``Beam``), one cell inside the layers: the solution is
+        the total field between the planes and the scattered field outside,
+        and the impedance is integrated between the planes. This requires
+        beta = 1 and a straight vacuum pipe at both planes; field monitors
+        then store the scattered field outside the planes.
 
         Parameters
         ----------
@@ -71,13 +79,6 @@ class RoutinesFDMixin:
         if current == 0.0:
             raise ValueError("current must be non-zero.")
 
-        # A beam current cut off at the CPML interface violates charge
-        # continuity; this needs a scattered-field beam formulation.
-        if self.activate_cpml:
-            raise NotImplementedError(
-                "The beam impedance sweep does not support CPML boundaries yet."
-            )
-
         # ----------------------------------------------------------
         # Wake / beam parameters
         # ----------------------------------------------------------
@@ -115,6 +116,20 @@ class RoutinesFDMixin:
         ixt = np.abs(x_ez - xt).argmin()
 
         iyt = np.abs(y_ez - yt).argmin()
+
+        # Physical Ez edges k = 0 ... Nz-2 at the primal edge midpoints
+        # tz[1:Nz], as for the time-domain beam source. The last stored Ez
+        # is a zero-length ghost edge of the symmetric FIT stencil.
+        ez_path = slice(0, self.Nz - 1)
+
+        # A beam cut at a CPML face violates charge continuity. As in time
+        # domain, it then runs only between two TF/SF planes.
+        use_tfsf = "cpml" in (self.bc_low[2].lower(), self.bc_high[2].lower())
+        if use_tfsf:
+            ez_path, e_template, z_template, total_field = self._tfsf_incident(
+                xs, ys, beta, ixs, iys
+            )
+        z_path = self.tz[ez_path.start + 1 : ez_path.stop + 1]
 
         # ----------------------------------------------------------
         # Frequencies to solve
@@ -172,12 +187,6 @@ class RoutinesFDMixin:
             3 * self.N,
             dtype=np.complex128,
         )
-
-        # Physical Ez edges k = 0 ... Nz-2 at the primal edge midpoints
-        # tz[1:Nz], as for the time-domain beam source. The last stored Ez
-        # is a zero-length ghost edge of the symmetric FIT stencil.
-        ez_path = slice(0, self.Nz - 1)
-        z_path = self.tz[1 : self.Nz]
 
         # ----------------------------------------------------------
         # Check beam trajectory once
@@ -243,6 +252,19 @@ class RoutinesFDMixin:
                 ez_path,
                 "z",
             ] = current * np.exp(-1j * k * z_path)
+
+            if use_tfsf:
+                # Total field between the planes, scattered field outside:
+                # A e = -Q j + (A Q - Q A) e_inc, where the commutator acts
+                # only on DOFs coupled across a TF/SF plane.
+                A = self.build_system_matrix(omega)
+                free = self.free_E_idx
+                e_inc = current * e_template[free] * np.exp(-1j * k * z_template[free])
+                q = total_field[free]
+                coupling = A @ (q * e_inc) - q * (A @ e_inc)
+                source_array = source.toarray()
+                source_array[free] -= coupling
+                source.fromarray(source_array)
 
             # ------------------------------------------------------
             # Solve for electric grid voltages e = Ds E
@@ -323,6 +345,65 @@ class RoutinesFDMixin:
         return (
             frequencies,
             Z_long,
+        )
+
+    def _tfsf_incident(self, xs, ys, beta, ixs, iys):
+        """
+        Incident beam field per unit current for the TF/SF planes.
+
+        Uses the time-domain TF/SF planes and transverse TEM templates of
+        ``Beam`` (beta = 1, 2D Poisson solve on each plane, straight vacuum
+        pipe at the planes). The template of the low plane is used below the
+        middle of the domain, that of the high plane above; only the DOFs
+        next to the planes enter the TF/SF source.
+
+        Returns
+        -------
+        ez_path : slice
+            Beam Ez edges, between the two planes.
+        e_template : ndarray
+            Incident grid voltages per ampere at z = 0, shape (3*N,).
+        z_template : ndarray
+            z position of each electric DOF for the phase exp(-j k z).
+        total_field : ndarray of bool
+            Total-field DOFs: transverse E on the planes and between them,
+            Ez on the beam edges.
+        """
+        # The bunch length does not enter the transverse templates.
+        beam = Beam(xsource=xs, ysource=ys, beta=beta, sigmaz=self.wake.sigmaz)
+        beam.ixs, beam.iys = ixs, iys
+        beam._tfsf_field_templates = {}
+        beam._set_tfsf_planes(self)
+        start, stop = beam.j_start, beam.j_stop
+        beam._calculate_tfsf_injected_fields(self, start, "low")
+        beam._calculate_tfsf_injected_fields(self, stop, "high")
+
+        # Templates are E per beam current density; the beam current
+        # density of 1 A is 1 / (tdx tdy) on the beam's dual face.
+        low = beam._tfsf_field_templates["low"]
+        high = beam._tfsf_field_templates["high"]
+        upper = np.arange(self.Nz) >= (start + stop) // 2
+        unit = 1.0 / (self.tdx[ixs] * self.tdy[iys])
+        e_template = np.zeros((3, self.Nx, self.Ny, self.Nz))
+        for axis, direction in enumerate("xy"):
+            field = np.where(upper, high[axis][..., None], low[axis][..., None])
+            e_template[axis] = field * self.L.to_matrix(direction) * unit
+
+        # Ex, Ey lie on the primal z nodes; the TEM template has no Ez.
+        z_template = np.zeros((3, self.Nx, self.Ny, self.Nz))
+        z_template[:2] = self.z
+        total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
+        total_field[:2, :, :, start : stop + 1] = True
+        total_field[2, :, :, start:stop] = True
+
+        def flat(array):
+            return np.concatenate([a.ravel(order="F") for a in array])
+
+        return (
+            slice(start, stop),
+            flat(e_template),
+            flat(z_template),
+            flat(total_field),
         )
 
     def eigenmode_longitudinal_impedance(
