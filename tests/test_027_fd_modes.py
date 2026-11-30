@@ -98,3 +98,56 @@ def test_modes_conformal_round_pipe(tmp_path):
     np.testing.assert_allclose(beta[0], beta[1], rtol=1e-8)
     np.testing.assert_allclose(cutoff[0], 1.8412 / radius, rtol=1e-3)
     np.testing.assert_allclose(cutoff[2], 2.4048 / radius, rtol=1e-2)
+
+
+@pytest.mark.parametrize("direction", ["+", "-"])
+def test_excite_mode_unidirectional(direction):
+    """
+    TE10 injected through a TF/SF port plane into a 2 x 1 cm PEC guide with
+    CPML ends (10 GHz). On the side it travels into, the field is exactly the
+    forward TE10 with amplitude 1 plus the small backward wave reflected by
+    the far CPML (2e-5); on the other side only that reflection passes, so
+    the port itself sends nothing backwards.
+    """
+    a, b, length, frequency = 0.02, 0.01, 0.3, 10e9
+    grid = GridFIT3D(0, a, 0, b, -length / 2, length / 2, 11, 6, 81, verbose=0)
+    solver = SolverFIT3D_FD(
+        grid,
+        bc_low=["pec", "pec", "cpml"],
+        bc_high=["pec", "pec", "cpml"],
+        n_pml=10,
+        verbose=0,
+    )
+    sign = 1 if direction == "+" else -1
+    z_port = -sign * 0.05
+    other = "-" if direction == "+" else "+"
+    forward = solver.solve_modes(frequency, z_port, n_modes=1, direction=direction)[0]
+    backward = solver.solve_modes(frequency, z_port, n_modes=1, direction=other)[0]
+    e = solver.excite_mode(forward)
+
+    port = forward["layer"]
+
+    def layer(vector, k):
+        return vector[solver._layer_dofs(k)]
+
+    # Forward and backward TE10 on two layers 10 cells into the guide.
+    rows = [port + sign * 10, port + sign * 11]
+    field = np.concatenate([layer(e, k) for k in rows])
+    basis = np.column_stack(
+        [
+            np.concatenate(
+                [mode["phi"] ** (k - port) * layer(mode["e"], port) for k in rows]
+            )
+            for mode in (forward, backward)
+        ]
+    )
+    (a_forward, a_backward), *_ = np.linalg.lstsq(basis, field, rcond=None)
+    scattered_side = [k for k in range(12, solver.Nz - 12) if sign * (k - port) < -1]
+    leak = max(np.abs(layer(e, k)).max() for k in scattered_side)
+
+    np.testing.assert_allclose(
+        basis @ [a_forward, a_backward], field, rtol=0, atol=1e-10 * abs(field).max()
+    )
+    assert abs(a_forward - 1) < 1e-6
+    assert abs(a_backward) < 1e-3
+    assert leak < 1e-3 * np.abs(layer(forward["e"], port)).max()

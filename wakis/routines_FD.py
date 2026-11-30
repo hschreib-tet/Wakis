@@ -301,12 +301,10 @@ class RoutinesFDMixin:
                 # Total field between the planes, scattered field outside:
                 # A e = -Q j + (A Q - Q A) e_inc, where the commutator acts
                 # only on DOFs coupled across a TF/SF plane.
-                free = self.free_E_idx
-                e_inc_red = e_inc[free]
-                q = total_field[free]
-                coupling = A @ (q * e_inc_red) - q * (A @ e_inc_red)
                 source_array = source.toarray()
-                source_array[free] -= coupling
+                source_array[self.free_E_idx] -= self._tfsf_coupling(
+                    A, e_inc, total_field
+                )
                 source.fromarray(source_array)
 
             # ------------------------------------------------------
@@ -448,7 +446,68 @@ class RoutinesFDMixin:
                 )
         return active, plane_blocks
 
-    def solve_modes(self, frequency, z, n_modes=2):
+    def _tfsf_coupling(self, A, e_inc, total_field):
+        """
+        TF/SF term (A Q - Q A) e_inc on the reduced DOFs.
+
+        Q is the diagonal mask ``total_field`` (full space). The term is
+        nonzero only on DOFs coupled across the TF/SF boundary; with it, the
+        solution is the total field where Q = 1 and the scattered field
+        elsewhere, provided e_inc solves the rows next to the boundary.
+        """
+        e_inc = e_inc[self.free_E_idx]
+        q = total_field[self.free_E_idx]
+        return A @ (q * e_inc) - q * (A @ e_inc)
+
+    def excite_mode(self, mode, amplitude=1.0):
+        """
+        Field of a waveguide mode injected through its port plane.
+
+        The mode (from ``solve_modes``) is the incident field of a TF/SF
+        boundary at its plane: the total-field region is the side the mode
+        travels into (Ex, Ey on the plane and beyond, Ez on the edges
+        beyond), the other side holds only the scattered field. The incident
+        field is the Bloch continuation phi^m e of the mode on the layers
+        next to the plane, an exact solution of the discrete equations of the
+        uniform guide, so the injection is unidirectional to rounding.
+
+        Parameters
+        ----------
+        mode : dict
+            Mode from ``solve_modes``.
+        amplitude : complex, optional
+            Mode amplitude at the port plane. Default 1.
+
+        Returns
+        -------
+        e : ndarray
+            Full electric grid-voltage vector, shape (3*N,).
+        """
+        omega = 2.0 * np.pi * mode["frequency"]
+        plane, phi = mode["layer"], mode["phi"]
+        A = self.build_system_matrix(omega)
+
+        total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
+        if mode["direction"] == "+":
+            total_field[:, :, :, plane:] = True
+        else:
+            total_field[:2, :, :, : plane + 1] = True
+            total_field[2, :, :, :plane] = True
+        total_field = np.concatenate([a.ravel(order="F") for a in total_field])
+
+        # The TF/SF term reaches one layer beyond the neighbours of the plane.
+        e_inc = np.zeros(3 * self.N, dtype=np.complex128)
+        offset = self.Nx * self.Ny
+        for m in range(max(plane - 2, 0), min(plane + 3, self.Nz)):
+            e_inc += np.roll(mode["e"], (m - plane) * offset) * phi ** (m - plane)
+
+        source = np.zeros(3 * self.N, dtype=np.complex128)
+        source[self.free_E_idx] = -amplitude * self._tfsf_coupling(
+            A, e_inc, total_field
+        )
+        return self.solve(omega, source, matrix=A)
+
+    def solve_modes(self, frequency, z, n_modes=2, direction="+"):
         """
         Waveguide modes of the z-uniform guide at the z node nearest to ``z``.
 
@@ -469,17 +528,23 @@ class RoutinesFDMixin:
         z : float
             Position of the port plane [m]; the nearest z node is used.
         n_modes : int, optional
-            Number of forward modes to return. Default 2.
+            Number of modes to return. Default 2.
+        direction : {'+', '-'}, optional
+            Modes travelling or decaying along +z or -z. Default '+'.
 
         Returns
         -------
         list of dict
-            Forward modes (decaying or propagating along +z), sorted by
-            decreasing Re(beta), each with ``beta`` [1/m] (complex, from
-            phi = exp(-j beta dz)), ``neff`` = beta / k0, ``phi``, ``layer``
-            (z index) and ``e`` (grid voltages of the layer, full vector of
-            shape (3*N,), largest entry real).
+            Modes sorted propagating first (by decreasing |Re beta|), then
+            evanescent (by increasing attenuation), each with ``beta`` [1/m]
+            (complex, from phi = exp(-j beta dz)), ``neff`` = beta / k0,
+            ``phi``, ``frequency``, ``direction``, ``layer`` (z index) and
+            ``e`` (grid voltages of the layer, full vector of shape (3*N,),
+            largest entry real).
         """
+        if direction not in ("+", "-"):
+            raise ValueError("direction must be '+' or '-'.")
+        sign = 1 if direction == "+" else -1
         omega = 2.0 * np.pi * frequency
         plane = int(np.argmin(np.abs(self.z - z)))
         A = self.build_system_matrix(omega)
@@ -501,7 +566,7 @@ class RoutinesFDMixin:
         n_max = np.sqrt(np.max(1.0 / np.abs(speed2[speed2 != 0])))
         n_eig = min(4 * n_modes + 4, 2 * n - 2)
         phis, vectors = [], []
-        for sigma in (np.exp(-1j * n_max * omega / c_light * dz), 1.0):
+        for sigma in (np.exp(-1j * sign * n_max * omega / c_light * dz), 1.0):
             lu = splu((L - sigma * M).tocsc())
             op = LinearOperator(
                 L.shape, matvec=lambda x, lu=lu: lu.solve(M @ x), dtype=complex
@@ -531,24 +596,33 @@ class RoutinesFDMixin:
         modes = []
         for phi, vector in zip(phis, vectors.T):
             beta = 1j * np.log(phi) / dz
-            # Forward: decaying (Im beta < 0) or propagating with Re beta > 0.
-            if abs(abs(phi) - 1.0) > 1e-8 and beta.imag > 0:
+            # Along `direction`: decaying, or propagating with sign * beta > 0.
+            if abs(abs(phi) - 1.0) > 1e-8 and sign * beta.imag > 0:
                 continue
-            if abs(abs(phi) - 1.0) <= 1e-8 and beta.real <= 0:
+            if abs(abs(phi) - 1.0) <= 1e-8 and sign * beta.real <= 0:
                 continue
             e = np.zeros(3 * self.N, dtype=np.complex128)
             e[index] = vector
             peak = e[np.argmax(np.abs(e))]
             e *= abs(peak) / peak
             modes.append(
-                {"beta": beta, "neff": beta / k0, "phi": phi, "layer": plane, "e": e}
+                {
+                    "beta": beta,
+                    "neff": beta / k0,
+                    "phi": phi,
+                    "frequency": frequency,
+                    "direction": direction,
+                    "layer": plane,
+                    "e": e,
+                }
             )
 
         # Propagating modes by decreasing beta, then evanescent ones by
         # increasing attenuation.
         def order(mode):
             propagating = abs(abs(mode["phi"]) - 1.0) <= 1e-8
-            return (0, -mode["beta"].real) if propagating else (1, -mode["beta"].imag)
+            beta = sign * mode["beta"]
+            return (0, -beta.real) if propagating else (1, -beta.imag)
 
         modes.sort(key=order)
         return modes[:n_modes]
