@@ -3,12 +3,11 @@
 # Copyright (c) CERN, 2024.                   #
 # ########################################### #
 
-import warnings
-
 import numpy as np
 from scipy.sparse import diags
 from scipy.sparse.linalg import eigsh, spsolve
 
+from .conformal.intersections import face_polygons
 from .routines_FD import RoutinesFDMixin
 from .solverFIT3D import SolverFIT3D
 
@@ -54,144 +53,24 @@ class SolverFIT3D_FD(
         self._assemble_fd_operators()
         self._build_sibc_geometry()
 
-    def _build_conductor_e_dof_mask(self):
-        """Return a boolean mask of primal electric edges in the field domain.
-
-        PEC and SIBC use identical *geometric* exclusion rules. Edges with
-        two conductor endpoints are removed; resolved normal-to-conductor
-        edges are retained because they have a nonzero active line segment.
-
-        This function does not impose the SIBC itself; the FD surface term
-        must be added separately. Unsupported/hidden conductor interfaces
-        are rejected rather than silently treated as fully active edges.
-        """
-        active = np.ones(3 * self.N, dtype=bool)
-
-        if not self.use_stl or self.grid.geometry_mode != "conformal":
-            return active
-
-        for component, direction in enumerate(("x", "y", "z")):
-            start_ids, end_ids = self.grid._get_edge_region_ids("primal", direction)
-            conductor_ids = [
-                region_id
-                for region_id, kind in self.region_material_types.items()
-                if kind in ("pec", "sibc")
-            ]
-            start_conductor = np.isin(start_ids, conductor_ids)
-            end_conductor = np.isin(end_ids, conductor_ids)
-            fully_conductor = start_conductor & end_conductor
-            crossing = start_conductor ^ end_conductor
-
-            line_data = self.conformal_line_data.get("primal", {}).get(direction)
-            if line_data is None:
-                raise RuntimeError(f"Missing conformal primal {direction}-edge data.")
-
-            resolved = np.asarray(line_data["supported"], dtype=bool)
-            alpha_fraction = np.asarray(
-                line_data["effective_length_fraction"], dtype=float
-            )
-            # Conductor crossings without a usable conformal line fraction
-            unresolved = crossing & (~resolved | ~np.isfinite(alpha_fraction))
-
-            # Resolved crossings with zero or negative active length
-            zero_length = (
-                crossing
-                & resolved
-                & np.isfinite(alpha_fraction)
-                & (alpha_fraction <= 0.0)
-            )
-
-            unresolved_stored = self._geometry_array_to_field_component(
-                unresolved, "primal_edge", direction
-            )
-
-            zero_length_stored = self._geometry_array_to_field_component(
-                zero_length, "primal_edge", direction
-            )
-
-            n_unresolved = np.count_nonzero(unresolved_stored)
-            n_zero = np.count_nonzero(zero_length_stored)
-
-            if n_unresolved:
-                # Conservative fallback: only PEC is handled here.
-                # SIBC needs a separate treatment.
-                unresolved_sibc = unresolved & (
-                    (
-                        start_conductor
-                        & np.isin(
-                            start_ids,
-                            [
-                                rid
-                                for rid, kind in self.region_material_types.items()
-                                if kind == "sibc"
-                            ],
-                        )
-                    )
-                    | (
-                        end_conductor
-                        & np.isin(
-                            end_ids,
-                            [
-                                rid
-                                for rid, kind in self.region_material_types.items()
-                                if kind == "sibc"
-                            ],
-                        )
-                    )
-                )
-
-                if np.any(
-                    self._geometry_array_to_field_component(
-                        unresolved_sibc, "primal_edge", direction
-                    )
-                ):
-                    raise RuntimeError(
-                        f"Unresolved SIBC geometry on stored {direction}-edges."
-                    )
-
-                warnings.warn(
-                    f"{n_unresolved} unresolved PEC crossings on "
-                    f"stored {direction}-edges. "
-                    "Using full edge lengths as a fallback, "
-                    "consistent with the TD metric fallback.",
-                    RuntimeWarning,
-                )
-
-            if n_zero:
-                raise RuntimeError(
-                    f"{n_zero} resolved conductor crossings with "
-                    f"non-positive active length on "
-                    f"stored {direction}-edges."
-                )
-
-            active_component = self._geometry_array_to_field_component(
-                ~fully_conductor, "primal_edge", direction
-            )
-            active[component * self.N : (component + 1) * self.N] = (
-                active_component.ravel(order="F")
-            )
-
-        return active
-
     def _build_active_e_dofs(self):
         """Build active electric DOFs from material, boundary and geometry.
 
-        The geometric PEC/SIBC exclusion is shared. The impedance of SIBC
-        boundaries is *not* included in this mask and must enter the FD
-        operator through D_Zs later. Electric Dirichlet boundaries (PEC
-        walls, periodic high-side copies) and the zero-length ghost edges
-        of the symmetric FIT stencil are inactive as well.
+        Electric DOFs are inactive if they belong to a PEC or SIBC wall
+        (ieps = 0: in conformal mode, edges without a measured part outside
+        the conductor and eliminated short cut edges), to an electric
+        Dirichlet boundary (PEC wall or periodic high-side copy), or to a
+        zero-length ghost edge of the symmetric FIT stencil. PEC and SIBC
+        walls are excluded alike; the SIBC impedance enters the operator
+        through D_Zs.
         """
         active_material = self.iDeps.diagonal() != 0.0
         active_boundary = self.bc_mask_E.toarray().astype(bool)
-        self.active_conductor_E = self._build_conductor_e_dof_mask()
 
         # The last primal edge along each axis has zero length (L = 0).
         active_edge = self.Ds.diagonal() != 0.0
 
-        self.active_E = (
-            active_material & active_boundary & active_edge & self.active_conductor_E
-        )
+        self.active_E = active_material & active_boundary & active_edge
         self.free_E_idx = np.flatnonzero(self.active_E)
 
     def _assemble_fd_operators(self):
@@ -310,18 +189,20 @@ class SolverFIT3D_FD(
         """Prepare scalar SIBC coefficients on *primal faces* once.
 
         Stored magnetic unknown Hx(i,j,k) is the flux through primal face
-        (i,j,k), as defined by the curl matrix C (see
-        _geometry_array_to_field_component). With the symmetric FIT
+        (i,j,k), as defined by the curl matrix C. With the symmetric FIT
         stencil every physical primal face, including the domain-boundary
         faces on both sides, has a stored magnetic DOF.
 
-        First-order approximation: H is taken tangential to the wall, with
-        its face-normal component as the FIT unknown. Geometry coefficient
-        g = cut_length / (active_face_area * sin(theta)), where the active
-        face area is the one used in Mnu (floored with the area-floor
-        treatment), so both terms convert b -> H identically.
-        The normal-region permeability used in the conversion b -> H is saved
-        separately; SIBC material permeability belongs in Zs, not here.
+        The SIBC faces are the primal faces whose cut data
+        (``grid.face_fractions``) lists an SIBC wall next to one normal
+        region. First-order approximation: H is taken tangential to the
+        wall, with its face-normal component as the FIT unknown. Geometry
+        coefficient g = l / (A sin(theta)), with l the length of the wall
+        line in the face, theta the angle between wall and face, and A the
+        face area used in Mnu (floored with the area-floor treatment), so
+        both terms convert b -> H identically. The normal-region
+        permeability used in the conversion b -> H is saved separately; the
+        SIBC material permeability belongs in Zs, not here.
         """
         self.sibc_g = np.zeros(3 * self.N, dtype=float)
         self.sibc_sigma = np.zeros(3 * self.N, dtype=float)
@@ -331,89 +212,96 @@ class SolverFIT3D_FD(
 
         if not self.use_stl or self.grid.geometry_mode != "conformal":
             return
-        materials = ("eps_r", "mu_r", "sigma")
-        for direction in ("x", "y", "z"):
-            geom = self.grid.interface_face_data["primal"][direction]
-            classified = self.conformal_face_data["primal"][direction]
-            shape = geom["resolved"].shape
-            g = np.zeros(shape, dtype=float)
-            sig = np.zeros(shape, dtype=float)
-            mu_wall = np.zeros(shape, dtype=float)
-            mu_field = np.ones(shape, dtype=float)
-            axis = {"x": 0, "y": 1, "z": 2}[direction]
+        types = self.region_material_types
+        is_sibc = np.array([types[r] == "sibc" for r in range(len(types))])
+        is_normal, _ = self.grid._region_type_flags()
+        parts = self.grid.face_fractions["primal"]
+        wall_faces = np.unique(parts.face[is_sibc[parts.region]])
+        if not len(wall_faces):
+            return
+        if not self.grid.edge_intersections:
+            raise ValueError(
+                f"SIBC needs the wall length in every cut face, which "
+                f"conformal_method={self.grid.conformal_method!r} does not "
+                "provide; use conformal_method='raytracing'."
+            )
 
-            # A recorded SIBC segment must not be quietly dropped when its
-            # polygon classification is unresolved or not normal <-> SIBC.
-            for index, segment in geom["segments"].items():
-                region_id = int(segment["surface_id"])
-                if self.region_material_types[region_id] != "sibc":
-                    continue
-                # Ignore SIBC interfaces without an adjacent normal region.
-                if not classified["normal_sibc"][index]:
-                    continue
+        # The two parts of every SIBC face, sorted by face.
+        rows = np.flatnonzero(np.isin(parts.face, wall_faces))
+        rows = rows[np.argsort(parts.face[rows], kind="stable")]
+        _, n_parts = np.unique(parts.face[rows], return_counts=True)
+        if np.any(n_parts != 2):
+            raise RuntimeError("Ambiguous SIBC faces: more than two regions.")
+        pair = rows.reshape(-1, 2)
+        region = parts.region[pair]
+        wall_side = np.argmax(is_sibc[region], axis=1)
+        wall = region[np.arange(len(pair)), wall_side]
+        field = region[np.arange(len(pair)), 1 - wall_side]
+        # SIBC next to another conductor has no field side: no SIBC term.
+        keep = is_normal[field]
+        if np.any(is_sibc[field]):
+            raise RuntimeError("Ambiguous SIBC faces: two SIBC regions.")
+        face = parts.face[pair[keep, 0]]
+        wall, field = wall[keep], field[keep]
+        normal = parts.normal[pair[keep, 0]]
 
-                # A real normal-SIBC interface must be geometrically resolved.
-                if not geom["resolved"][index]:
-                    raise RuntimeError(
-                        f"Unresolved SIBC face: primal {direction} {index}"
-                    )
-                field_ids = classified["normal_region_ids"][index]
-                wall_ids = classified["conductor_region_ids"][index]
-                if (
-                    len(field_ids) != 1
-                    or len(wall_ids) != 1
-                    or wall_ids[0] != region_id
-                ):
-                    raise RuntimeError(f"Ambiguous SIBC interface: {direction} {index}")
-                # Use the same face area as the reluctance matrix Mnu (iDa),
-                # i.e. the area that converts b -> H in the regular FIT
-                # term. With conformal_stabilization="area_floor" this is the
-                # floored area; the SIBC term must use the same H.
-                area = 1.0 / float(self.iA.to_matrix(direction)[index])
-                normal = np.asarray(segment["normal"], dtype=float)
-                length = float(segment["length"])
-                if normal.shape != (3,) or not np.all(np.isfinite(normal)):
-                    raise RuntimeError(f"Missing SIBC normal: {direction} {index}")
-                n_norm = np.linalg.norm(normal)
-                if area <= 0 or length <= 0 or n_norm <= 0:
-                    raise RuntimeError(f"Invalid SIBC geometry: {direction} {index}")
-                normal /= n_norm
-                sin_theta = np.sqrt(max(0.0, 1.0 - normal[axis] ** 2))
-                if sin_theta <= 1e-10:
-                    raise RuntimeError(f"Degenerate SIBC angle: {direction} {index}")
-                # [eps_r, mu_r, sigma] of the SIBC wall and the field region.
-                wall_material, field_material = (
-                    [self.region_material_properties[name][rid] for name in materials]
-                    for rid in (region_id, field_ids[0])
-                )
-                if (
-                    wall_material[2] <= 0
-                    or wall_material[1] <= 0
-                    or field_material[1] <= 0
-                ):
-                    raise ValueError(f"Invalid SIBC material: {direction} {index}")
-                g[index] = length / (area * sin_theta)
-                sig[index] = wall_material[2]
-                mu_wall[index] = wall_material[1]
-                mu_field[index] = field_material[1]
+        axis = face // self.N
+        length = np.zeros(len(face))
+        for a, direction in enumerate("xyz"):
+            on_axis = axis == a
+            length[on_axis] = self._wall_lengths(direction, face[on_axis])
+        # Use the same face area as the reluctance matrix Mnu (iDa), i.e.
+        # the area that converts b -> H in the regular FIT term. With
+        # conformal_stabilization="area_floor" this is the floored area; the
+        # SIBC term must use the same H.
+        area = 1.0 / self.iA.toarray()[face]
+        norm = np.linalg.norm(normal, axis=1)
+        if not np.all(np.isfinite(length) & (length > 0) & (area > 0)):
+            raise RuntimeError("Invalid SIBC geometry: missing wall length.")
+        if not np.all(np.isfinite(norm) & (norm > 0)):
+            raise RuntimeError("Missing SIBC interface normal.")
+        cos_theta = normal[np.arange(len(face)), axis] / norm
+        sin_theta = np.sqrt(np.maximum(0.0, 1.0 - cos_theta**2))
+        if np.any(sin_theta <= 1e-10):
+            raise RuntimeError("Degenerate SIBC angle: wall parallel to a face.")
 
-            # Map primal faces to stored magnetic H DOFs. Zero-area ghost
-            # faces carry no SIBC (g = 0, mu_field = 1).
-            # WAKIS uses x-fastest indexing, corresponding to order="F".
-            offset = axis * self.N
-            target = slice(offset, offset + self.N)
-
-            for stored, values, fill in (
-                (self.sibc_g, g, 0.0),
-                (self.sibc_sigma, sig, 0.0),
-                (self.sibc_mu_wall, mu_wall, 0.0),
-                (self.sibc_mu_field, mu_field, 1.0),
-            ):
-                stored[target] = self._geometry_array_to_field_component(
-                    values, "primal_face", direction, fill
-                ).ravel(order="F")
-
+        materials = self.region_material_properties
+        if (
+            np.any(materials["sigma"][wall] <= 0)
+            or np.any(materials["mu_r"][wall] <= 0)
+            or np.any(materials["mu_r"][field] <= 0)
+        ):
+            raise ValueError("Invalid SIBC material: sigma and mu_r must be > 0.")
+        # Primal faces carry their H DOF at their own flat index.
+        self.sibc_g[face] = length / (area * sin_theta)
+        self.sibc_sigma[face] = materials["sigma"][wall]
+        self.sibc_mu_wall[face] = materials["mu_r"][wall]
+        self.sibc_mu_field[face] = materials["mu_r"][field]
         self.has_sibc = bool(np.any(self.sibc_g > 0))
+
+    def _wall_lengths(self, direction, face):
+        """
+        Length of the wall line in primal faces (flat field indices) with
+        normal ``direction``: the straight line between the two cut points
+        of the ray-tracing crossings, as in the face split. NaN where the
+        face is not split. To be read from the shared cut data instead once
+        it carries an interface length (ImpedanCEI/Wakis#125).
+        """
+        index = np.column_stack(
+            np.unravel_index(face % self.N, (self.Nx, self.Ny, self.Nz), order="F")
+        )
+        split = face_polygons(
+            self.grid,
+            "primal",
+            direction,
+            index,
+            self.grid.edge_intersections["primal"],
+        )
+        # Each side runs from one cut point to the other (first and last vertex).
+        side = split["vertices"][:, 0]
+        length = np.full(len(face), np.nan)
+        length[split["position"]] = np.linalg.norm(side[:, 0] - side[:, -1], axis=1)
+        return length
 
     def _build_sibc_diagonal(self, omega):
         """Diagonal D_Zs for exp(+j omega t), good-conductor Leontovich SIBC."""

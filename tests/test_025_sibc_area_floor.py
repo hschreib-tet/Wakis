@@ -53,14 +53,23 @@ def stl_path(tmp_path_factory):
 
 
 def test_sibc_uses_exact_area_without_floor(stl_path):
+    """Without the area floor, every SIBC face keeps in Mnu the exact area
+    of its part in the normal region: its share in the face fractions
+    times the full face area."""
     solver = _sibc_solver(stl_path)
-    active = solver.sibc_g > 0
-    assert np.any(active)
+    face = np.flatnonzero(solver.sibc_g > 0)
+    assert len(face) > 0
 
-    # Without floor, the area in Mnu is the exact normal-region face area.
-    np.testing.assert_allclose(
-        solver.A_fraction.toarray(), solver.A_fraction_geometric.toarray()
-    )
+    grid = solver.grid
+    parts = grid.face_fractions["primal"]
+    in_normal = parts.region != grid.region_key_to_id["wall"]
+    share = dict(zip(parts.face[in_normal].tolist(), parts.fraction[in_normal]))
+    axis = face // solver.N
+    index = np.unravel_index(face % solver.N, (solver.Nx, solver.Ny, solver.Nz), "F")
+    steps = [np.diff(c)[i] for c, i in zip((grid.x, grid.y, grid.z), index)]
+    full = np.prod(steps, axis=0) / np.choose(axis, steps)
+    expected = np.array([share[f] for f in face.tolist()]) * full
+    np.testing.assert_allclose(1.0 / solver.iA.toarray()[face], expected, rtol=1e-12)
 
 
 def test_sibc_uses_floored_area(stl_path):

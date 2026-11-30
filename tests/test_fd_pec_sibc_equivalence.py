@@ -10,9 +10,10 @@ An expected failure identifies a missing PEC-equivalent SIBC bulk treatment.
 import numpy as np
 import pytest
 import pyvista as pv
-from scipy.sparse import issparse
+from scipy.sparse import diags, issparse
 
 from wakis import GridFIT3D
+from wakis.conformal.intersections import geometry_array_to_field_component
 from wakis.solverFIT3D_FD import SolverFIT3D_FD
 
 
@@ -79,10 +80,6 @@ def test_pec_sibc_identical_before_dzs(solvers):
     print("PEC active DOFs:", len(pec.free_E_idx))
     print("SIBC active DOFs:", len(sibc.free_E_idx))
 
-    # Compare geometric conductor masks
-    geom_pec = pec.active_conductor_E
-    geom_sibc = sibc.active_conductor_E
-
     # Compare material masks
     mat_pec = pec.iDeps.diagonal() != 0.0
     mat_sibc = sibc.iDeps.diagonal() != 0.0
@@ -91,21 +88,9 @@ def test_pec_sibc_identical_before_dzs(solvers):
     extra_sibc = sibc.active_E & ~pec.active_E
 
     print("\n--- PEC / SIBC diagnostic ---")
-    print("Geometry masks identical:", np.array_equal(geom_pec, geom_sibc))
-
     print("Material masks identical:", np.array_equal(mat_pec, mat_sibc))
 
     print("Extra SIBC DOFs:", np.count_nonzero(extra_sibc))
-
-    print(
-        "Extra SIBC DOFs inside geometric conductor mask:",
-        np.count_nonzero(extra_sibc & ~geom_sibc),
-    )
-
-    print(
-        "Extra SIBC DOFs outside geometric conductor mask:",
-        np.count_nonzero(extra_sibc & geom_sibc),
-    )
 
     print(
         "PEC-active but SIBC-inactive DOFs:",
@@ -133,16 +118,16 @@ def test_pec_sibc_identical_before_dzs(solvers):
         conductor_conductor = start_conductor & end_conductor
 
         # Map full geometric edge arrays to stored electric DOFs.
-        nn = sibc._geometry_array_to_field_component(
-            normal_normal, "primal_edge", direction
+        nn = geometry_array_to_field_component(
+            normal_normal, "primal_edge", direction, (sibc.Nx, sibc.Ny, sibc.Nz)
         ).ravel(order="C")
 
-        nc = sibc._geometry_array_to_field_component(
-            normal_conductor, "primal_edge", direction
+        nc = geometry_array_to_field_component(
+            normal_conductor, "primal_edge", direction, (sibc.Nx, sibc.Ny, sibc.Nz)
         ).ravel(order="C")
 
-        cc = sibc._geometry_array_to_field_component(
-            conductor_conductor, "primal_edge", direction
+        cc = geometry_array_to_field_component(
+            conductor_conductor, "primal_edge", direction, (sibc.Nx, sibc.Ny, sibc.Nz)
         ).ravel(order="C")
 
         offset = component * sibc.N
@@ -177,9 +162,6 @@ def test_pec_sibc_identical_before_dzs(solvers):
     else:
         print("No additional SIBC DOFs. Material diagnostic skipped.")
 
-    assert np.array_equal(pec.active_conductor_E, sibc.active_conductor_E), (
-        "Geometric conductor mask differs"
-    )
     assert np.array_equal(pec.active_E, sibc.active_E), (
         "Active E mask differs: inspect iDeps / material assignment"
     )
@@ -205,14 +187,16 @@ def test_pec_sibc_identical_before_dzs(solvers):
             f"{name} differs: abs={differences[name]:.6e}, scale={scale:.6e}"
         )
 
+    # The system matrices then differ by the SIBC term D_Zs alone:
+    # C_red^T (Mnu / D_Zs - Mnu) C_red / (j omega).
+    assert sibc.has_sibc and not pec.has_sibc
     for frequency in (1e8, 1e9):
         omega = 2 * np.pi * frequency
         a = pec.build_system_matrix(omega)
         b = sibc.build_system_matrix(omega)
-        print(f"A({frequency:.3e} Hz): max diff = {_max_sparse_diff(a, b):.6e}")
-        scale = max(
-            float(np.max(np.abs(a.data))) if a.nnz else 0.0,
-            float(np.max(np.abs(b.data))) if b.nnz else 0.0,
-            1e-300,
-        )
-        assert _max_sparse_diff(a, b) <= 1e-12 * scale
+        mnu = sibc.Mnu.diagonal()
+        surface = mnu / sibc._build_sibc_diagonal(omega) - mnu
+        expected = (sibc.C_red.T @ diags(surface) @ sibc.C_red) / (1j * omega)
+        scale = max(float(np.max(np.abs(a.data))), float(np.max(np.abs(b.data))))
+        assert _max_sparse_diff(b - a, expected.tocsr()) <= 1e-12 * scale
+        assert _max_sparse_diff(a, b) > 0.0
