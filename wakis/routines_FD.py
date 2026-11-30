@@ -507,6 +507,45 @@ class RoutinesFDMixin:
         )
         return self.solve(omega, source, matrix=A)
 
+    def mode_amplitudes(self, e, modes, layer):
+        """
+        Amplitudes of waveguide modes in a field, at a z layer.
+
+        In a z-uniform guide the field is a sum of discrete modes,
+        e_m = sum_n a_n phi_n^(m - layer) e_n. The amplitudes a_n at
+        ``layer`` are the least-squares fit of this sum to the field on
+        ``layer`` and its neighbour towards the domain centre; with all
+        modes that are present, the fit is exact.
+
+        Parameters
+        ----------
+        e : ndarray
+            Full electric grid-voltage vector, shape (3*N,).
+        modes : list of dict
+            Modes from ``solve_modes`` of this cross-section, forward and
+            backward; they may come from any layer of the uniform guide.
+        layer : int
+            z layer at which the amplitudes are referred.
+
+        Returns
+        -------
+        ndarray of complex
+            Amplitude of each mode at ``layer``.
+        """
+        inner = layer + 1 if layer < self.Nz // 2 else layer - 1
+        offset = self.Nx * self.Ny
+        rows = self._layer_dofs(layer)
+        columns = []
+        for mode in modes:
+            shift = (layer - mode["layer"]) * offset
+            profile = mode["e"][rows - shift]
+            columns.append(
+                np.concatenate([profile, mode["phi"] ** (inner - layer) * profile])
+            )
+        field = np.concatenate([e[rows], e[rows + (inner - layer) * offset]])
+        amplitudes, *_ = np.linalg.lstsq(np.column_stack(columns), field, rcond=None)
+        return amplitudes
+
     def solve_modes(self, frequency, z, n_modes=2, direction="+"):
         """
         Waveguide modes of the z-uniform guide at the z node nearest to ``z``.

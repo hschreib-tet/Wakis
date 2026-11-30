@@ -151,3 +151,39 @@ def test_excite_mode_unidirectional(direction):
     assert abs(a_forward - 1) < 1e-6
     assert abs(a_backward) < 1e-3
     assert leak < 1e-3 * np.abs(layer(forward["e"], port)).max()
+
+
+@pytest.mark.parametrize("end", ["cpml", "pec"])
+def test_mode_s_parameters(end):
+    """
+    S-parameters of TE10 in a straight 2 x 1 cm PEC guide at 9 GHz, with
+    the reference planes at the ports. Matched (CPML end): S11 is the CPML
+    reflection and S21 = exp(-j beta (z2 - z1)) with the discrete beta.
+    Shorted (PEC end, tangential E = 0 on the last node): |S11| = 1 and
+    S11 = -exp(-2 j beta (z_wall - z1)), both to rounding.
+    """
+    a, b, length, frequency = 0.02, 0.01, 0.3, 9e9
+    grid = GridFIT3D(0, a, 0, b, -length / 2, length / 2, 11, 6, 81, verbose=0)
+    solver = SolverFIT3D_FD(
+        grid,
+        bc_low=["pec", "pec", "cpml"],
+        bc_high=["pec", "pec", end],
+        n_pml=10,
+        verbose=0,
+    )
+    incident = solver.solve_modes(frequency, -0.06, n_modes=1, direction="+")[0]
+    reflected = solver.solve_modes(frequency, -0.06, n_modes=1, direction="-")[0]
+    port = incident["layer"]
+    e = solver.excite_mode(incident)
+    a_in, a_back = solver.mode_amplitudes(e, [incident, reflected], port)
+
+    # With a short, the reflected wave returns from the low CPML (~2e-5).
+    assert abs(a_in - 1) < 1e-3
+    if end == "cpml":
+        a_out = solver.mode_amplitudes(e, [incident, reflected], port + 30)[0]
+        assert abs(a_back) < 1e-3
+        np.testing.assert_allclose(a_out / a_in, incident["phi"] ** 30, atol=1e-10)
+    else:
+        wall = solver.Nz - 1
+        expected = -(incident["phi"] ** (2 * (wall - port)))
+        np.testing.assert_allclose(a_back / a_in, expected, atol=1e-10)
