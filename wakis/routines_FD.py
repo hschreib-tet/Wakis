@@ -2,10 +2,10 @@ import time
 
 import numpy as np
 from scipy.constants import c as c_light
+from scipy.sparse.linalg import spsolve
 from tqdm import tqdm
 
 from .field import Field
-from .sources.beam import Beam
 
 
 class RoutinesFDMixin:
@@ -20,12 +20,14 @@ class RoutinesFDMixin:
         Compute the longitudinal beam-coupling impedance directly
         in the frequency domain.
 
-        With a CPML face in z the beam runs only between the time-domain
-        TF/SF planes (``Beam``), one cell inside the layers: the solution is
-        the total field between the planes and the scattered field outside,
-        and the impedance is integrated between the planes. This requires
-        beta = 1 and a straight vacuum pipe at both planes; field monitors
-        then store the scattered field outside the planes.
+        With a CPML face in z the beam runs only between TF/SF planes one
+        cell inside the layers: the solution is the total field between the
+        planes and the scattered field outside (also in field monitors). The
+        incident field is the exact discrete beam field of the uniform pipe
+        at each plane (``_pipe_beam_field``), for any beta. The returned
+        impedance is that of the structure: the total-field impedance
+        between the planes minus the impedance of the same length of uniform
+        pipe, whose per-length value is stored in ``Z_pipe_per_length``.
 
         Parameters
         ----------
@@ -53,6 +55,16 @@ class RoutinesFDMixin:
 
         Z_long : ndarray
             Longitudinal impedance [Ohm].
+
+        Notes
+        -----
+        With CPML in z, ``self.Z_pipe_per_length`` [Ohm/m] has shape
+        ``(len(frequencies), 2)``: the uniform-pipe impedance per unit length
+        at the low and high plane (NaN without a plane). It contains the
+        direct and indirect space charge (zero for beta = 1 in the continuum),
+        a resistive wall of SIBC pipes, and the numerical space charge of the
+        FIT z dispersion. Below the middle between the planes the low pipe is
+        the reference, above it the high pipe.
         """
 
         # ----------------------------------------------------------
@@ -124,11 +136,24 @@ class RoutinesFDMixin:
 
         # A beam cut at a CPML face violates charge continuity. As in time
         # domain, it then runs only between two TF/SF planes.
-        use_tfsf = "cpml" in (self.bc_low[2].lower(), self.bc_high[2].lower())
+        low_plane = self.bc_low[2].lower() == "cpml"
+        high_plane = self.bc_high[2].lower() == "cpml"
+        use_tfsf = low_plane or high_plane
         if use_tfsf:
-            ez_path, e_template, z_template, total_field = self._tfsf_incident(
-                xs, ys, beta, ixs, iys
-            )
+            # One cell inside the layers, as in time domain: the rows coupled
+            # across a plane contain no stretched (s != 1) entries.
+            start = self.n_pml + 1 if low_plane else 0
+            stop = self.Nz - self.n_pml - 2 if high_plane else self.Nz - 1
+            planes = [p for p, used in ((start, low_plane), (stop, high_plane)) if used]
+            ez_path = slice(start, stop)
+            total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
+            total_field[:2, :, :, start : stop + 1] = True
+            total_field[2, :, :, start:stop] = True
+            total_field = np.concatenate([a.ravel(order="F") for a in total_field])
+            # Reference pipe of each z layer: low plane below the middle.
+            layer = np.arange(self.Nz)
+            reference = np.where(layer >= (start + stop) // 2, planes[-1], planes[0])
+            Z_pipe_per_length = np.full((len(frequencies), 2), np.nan, dtype=complex)
         z_path = self.tz[ez_path.start + 1 : ez_path.stop + 1]
 
         # ----------------------------------------------------------
@@ -253,15 +278,30 @@ class RoutinesFDMixin:
                 "z",
             ] = current * np.exp(-1j * k * z_path)
 
+            A = self.build_system_matrix(omega)
+
             if use_tfsf:
+                # Exact incident field: the beam field of the uniform pipe at
+                # each plane, continued to every layer of its side.
+                e_inc = np.zeros(3 * self.N, dtype=np.complex128)
+                e_pipe_test = {}
+                for plane in planes:
+                    e_layers = self._pipe_beam_field(
+                        A, plane, k, ixs, iys, current, layers=layer[reference == plane]
+                    )
+                    e_inc += e_layers
+                    ez = e_layers[2 * self.N :].reshape(
+                        (self.Nx, self.Ny, self.Nz), order="F"
+                    )
+                    e_pipe_test[plane] = ez[ixt, iyt]
+
                 # Total field between the planes, scattered field outside:
                 # A e = -Q j + (A Q - Q A) e_inc, where the commutator acts
                 # only on DOFs coupled across a TF/SF plane.
-                A = self.build_system_matrix(omega)
                 free = self.free_E_idx
-                e_inc = current * e_template[free] * np.exp(-1j * k * z_template[free])
+                e_inc_red = e_inc[free]
                 q = total_field[free]
-                coupling = A @ (q * e_inc) - q * (A @ e_inc)
+                coupling = A @ (q * e_inc_red) - q * (A @ e_inc_red)
                 source_array = source.toarray()
                 source_array[free] -= coupling
                 source.fromarray(source_array)
@@ -273,6 +313,7 @@ class RoutinesFDMixin:
             e = self.solve(
                 omega,
                 source.toarray(),
+                matrix=A,
             )
 
             # ------------------------------------------------------
@@ -291,16 +332,25 @@ class RoutinesFDMixin:
 
                 e_field.fromarray(e)
 
-                Z_long[sweep_indices[float(f)]] = (
-                    -e_field[
-                        ixt,
-                        iyt,
-                        ez_path,
-                        "z",
-                    ]
-                    @ test_phase
-                    / current
-                )
+                ez_total = e_field[ixt, iyt, ez_path, "z"]
+
+                if use_tfsf:
+                    # Subtract the uniform pipe over the same length; its Ez
+                    # at the test position is the reference pipe's on each edge.
+                    ez_pipe = np.zeros(self.Nz, dtype=np.complex128)
+                    for side, plane in enumerate((start, stop)):
+                        if plane not in e_pipe_test:
+                            continue
+                        ez_pipe += e_pipe_test[plane]
+                        dz = self.z[plane + 1] - self.z[plane]
+                        Z_pipe_per_length[sweep_indices[float(f)], side] = (
+                            -e_pipe_test[plane][plane]
+                            * np.exp(1j * k * self.tz[plane + 1])
+                            / (current * dz)
+                        )
+                    ez_total = ez_total - ez_pipe[ez_path]
+
+                Z_long[sweep_indices[float(f)]] = -ez_total @ test_phase / current
 
             # ------------------------------------------------------
             # Field monitor
@@ -340,6 +390,9 @@ class RoutinesFDMixin:
         self.wake.f = frequencies.copy()
         self.wake.Z = Z_long.copy()
 
+        if use_tfsf:
+            self.Z_pipe_per_length = Z_pipe_per_length
+
         self.fd_simulation_time = time.time() - t0
 
         return (
@@ -347,64 +400,96 @@ class RoutinesFDMixin:
             Z_long,
         )
 
-    def _tfsf_incident(self, xs, ys, beta, ixs, iys):
-        """
-        Incident beam field per unit current for the TF/SF planes.
+    def _layer_dofs(self, k):
+        """Full indices of z layer k: Ex, Ey on node plane k and Ez on edge k."""
+        plane = np.arange(self.Nx * self.Ny) + k * self.Nx * self.Ny
+        return np.concatenate([plane + axis * self.N for axis in range(3)])
 
-        Uses the time-domain TF/SF planes and transverse TEM templates of
-        ``Beam`` (beta = 1, 2D Poisson solve on each plane, straight vacuum
-        pipe at the planes). The template of the low plane is used below the
-        middle of the domain, that of the high plane above; only the DOFs
-        next to the planes enter the TF/SF source.
+    def _pipe_beam_field(self, A, plane, k, ixs, iys, current, layers):
+        """
+        Discrete beam field of the uniform pipe at a TF/SF plane.
+
+        In a pipe that is uniform along z, the rows of layer m of the
+        reduced system couple only layers m - 1, m, m + 1 through the same
+        blocks B_-1, B_0, B_+1 for every m, and the beam current advances by
+        phi = exp(-j k dz) per layer. The forced solution therefore has the
+        Bloch form e_m = phi^m e_hat, and the rows of one layer close:
+
+            (B_-1 / phi + B_0 + phi B_+1) e_hat = -j_hat.
+
+        The blocks are cut from the solver's own A(omega), so the field is
+        the exact solution of the 3D discrete equations of the infinitely
+        long pipe, including its metrics, conformal cuts, materials and SIBC
+        terms. The rows of the next layer towards the structure must equal
+        those of the plane layer; otherwise a ValueError is raised.
+
+        Parameters
+        ----------
+        A : sparse matrix
+            Reduced system matrix at this frequency.
+        plane : int
+            z layer of the TF/SF plane.
+        k : float
+            Beam wavenumber omega / v [rad/m].
+        ixs, iys : int
+            Transverse indices of the beam's Ez line.
+        current : float
+            Beam current [A].
+        layers : array_like of int
+            z layers to fill with the Bloch continuation.
 
         Returns
         -------
-        ez_path : slice
-            Beam Ez edges, between the two planes.
-        e_template : ndarray
-            Incident grid voltages per ampere at z = 0, shape (3*N,).
-        z_template : ndarray
-            z position of each electric DOF for the phase exp(-j k z).
-        total_field : ndarray of bool
-            Total-field DOFs: transverse E on the planes and between them,
-            Ez on the beam edges.
+        e_inc : ndarray
+            Full electric vector, shape (3*N,), nonzero on ``layers``.
         """
-        # The bunch length does not enter the transverse templates.
-        beam = Beam(xsource=xs, ysource=ys, beta=beta, sigmaz=self.wake.sigmaz)
-        beam.ixs, beam.iys = ixs, iys
-        beam._tfsf_field_templates = {}
-        beam._set_tfsf_planes(self)
-        start, stop = beam.j_start, beam.j_stop
-        beam._calculate_tfsf_injected_fields(self, start, "low")
-        beam._calculate_tfsf_injected_fields(self, stop, "high")
+        reduced = np.full(3 * self.N, -1)
+        reduced[self.free_E_idx] = np.arange(len(self.free_E_idx))
+        inner = plane + 1 if plane < self.Nz // 2 else plane - 1
+        index = {
+            m: reduced[self._layer_dofs(m)]
+            for m in range(min(plane, inner) - 1, max(plane, inner) + 2)
+        }
+        active = index[plane] >= 0
+        for m, rows in index.items():
+            if not np.array_equal(rows >= 0, active):
+                raise ValueError(
+                    f"TF/SF plane at z layer {plane} needs a uniform pipe: the "
+                    f"active electric DOFs of layer {m} differ. Extend the "
+                    "straight pipe in front of the CPML."
+                )
+        index = {m: rows[active] for m, rows in index.items()}
 
-        # Templates are E per beam current density; the beam current
-        # density of 1 A is 1 / (tdx tdy) on the beam's dual face.
-        low = beam._tfsf_field_templates["low"]
-        high = beam._tfsf_field_templates["high"]
-        upper = np.arange(self.Nz) >= (start + stop) // 2
-        unit = 1.0 / (self.tdx[ixs] * self.tdy[iys])
-        e_template = np.zeros((3, self.Nx, self.Ny, self.Nz))
-        for axis, direction in enumerate("xy"):
-            field = np.where(upper, high[axis][..., None], low[axis][..., None])
-            e_template[axis] = field * self.L.to_matrix(direction) * unit
+        def blocks(m):
+            return [A[index[m]][:, index[m + shift]] for shift in (-1, 0, 1)]
 
-        # Ex, Ey lie on the primal z nodes; the TEM template has no Ez.
-        z_template = np.zeros((3, self.Nx, self.Ny, self.Nz))
-        z_template[:2] = self.z
-        total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
-        total_field[:2, :, :, start : stop + 1] = True
-        total_field[2, :, :, start:stop] = True
+        plane_blocks = blocks(plane)
+        scale = abs(plane_blocks[1]).max()
+        for block, inner_block in zip(plane_blocks, blocks(inner)):
+            if abs(block - inner_block).max() > 1e-10 * scale:
+                raise ValueError(
+                    f"TF/SF plane at z layer {plane} needs a uniform pipe: the "
+                    f"FIT operator differs between layers {plane} and {inner}. "
+                    "Extend the straight pipe in front of the CPML."
+                )
 
-        def flat(array):
-            return np.concatenate([a.ravel(order="F") for a in array])
+        dz = self.z[plane + 1] - self.z[plane]
+        phi = np.exp(-1j * k * dz)
+        A_slab = plane_blocks[0] / phi + plane_blocks[1] + phi * plane_blocks[2]
 
-        return (
-            slice(start, stop),
-            flat(e_template),
-            flat(z_template),
-            flat(total_field),
+        # Beam current on the Ez edge of the plane layer, with its phase.
+        j_layer = np.zeros(3 * self.Nx * self.Ny, dtype=np.complex128)
+        j_layer[2 * self.Nx * self.Ny + ixs + iys * self.Nx] = current * np.exp(
+            -1j * k * self.tz[plane + 1]
         )
+        e_hat = spsolve(A_slab.tocsc(), -j_layer[active])
+
+        e_inc = np.zeros(3 * self.N, dtype=np.complex128)
+        full = self._layer_dofs(plane)[active]
+        offset = self.Nx * self.Ny
+        for m in layers:
+            e_inc[full + (m - plane) * offset] = phi ** (m - plane) * e_hat
+        return e_inc
 
     def eigenmode_longitudinal_impedance(
         self,

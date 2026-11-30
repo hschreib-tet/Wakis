@@ -520,9 +520,24 @@ $$
 \mathbf{A}\,\mathbf{e} = -\mathbf{Q}\,\mathbf{j} + \left(\mathbf{A}\mathbf{Q} - \mathbf{Q}\mathbf{A}\right)\mathbf{e}^\mathrm{inc}.
 $$
 
-The commutator is nonzero only on DOFs coupled across a plane. The solution is the total field between the planes and the scattered field outside, and the impedance is integrated between the planes. The incident field uses the time-domain transverse templates (2D Poisson solve on each plane, $\mathbf{H} = \hat{z}\times\mathbf{E}/Z_0$) with the phase $e^{-jkz}$, so the same assumptions hold: $\beta = 1$ and a straight vacuum pipe at both planes.
+The commutator is nonzero only on DOFs coupled across a plane. The solution is the total field between the planes and the scattered field outside. The planes lie one cell inside the layers, as in time domain, so the rows coupled across a plane contain no stretched entries. A $z$ face without CPML has no plane; there the beam runs to the boundary as without CPML.
 
-**Numerical longitudinal space charge.** On the FIT grid a free wave propagates with the discrete wavenumber $(2/\Delta z)\sin(k_z\Delta z/2)$ instead of $k_z$. A beam at exactly $v = c$ is therefore not synchronous with the waves it drives, and its field acquires a small $E_z$. In a uniform pipe this gives a purely reactive impedance per unit length. It behaves like a space-charge impedance with an effective $1/\gamma^2 \approx (k\Delta z)^2/12$, i.e. it is proportional to $k^3\Delta z^2$. This holds for every $v = c$ sweep, with or without CPML; the time-domain scheme has an analogous error that also depends on the time step. In a 2 × 2 cm pipe with $\Delta z = 3.75$ mm it is about 57 Ω/m at 3 GHz. Because the TEM template has no $E_z$, the TF/SF planes add a small length-independent reactive term (a few Ω there) and, above the first cutoff of a beam-excited mode, a small leakage into the real part.
+The construction is exact only if $\mathbf{e}^\mathrm{inc}$ satisfies the discrete equations on the rows next to each plane. Wakis therefore uses the exact discrete beam field of the uniform pipe at the plane. In a pipe that is uniform along $z$, the rows of $z$ layer $m$ (transverse $E$ on node plane $m$, $E_z$ on edge $m$) couple only layers $m-1$, $m$ and $m+1$, through blocks $\mathbf{B}_{-1}$, $\mathbf{B}_0$, $\mathbf{B}_{+1}$ that are the same for every $m$. The beam current advances by $\varphi = e^{-jk\Delta z}$ per layer, with $k = \omega/v$. The forced solution therefore has the Bloch form $\mathbf{e}_m = \varphi^m\hat{\mathbf{e}}$, and the rows of one layer close:
+
+$$
+\left(\varphi^{-1}\mathbf{B}_{-1} + \mathbf{B}_0 + \varphi\,\mathbf{B}_{+1}\right)\hat{\mathbf{e}} = -\hat{\mathbf{j}}.
+$$
+
+The blocks are cut from the solver's own $\mathbf{A}(\omega)$, so $\hat{\mathbf{e}}$ includes the metrics, conformal cuts, materials and SIBC terms of the pipe, for any $\beta$. The 2D system is solved once per plane and frequency and continued with $\varphi^m$. Wakis checks that the operator rows of the layer next to the plane equal those of the plane layer, and raises an error otherwise. The pipe must therefore be straight and uniformly meshed in $z$ at the planes.
+
+**Structure and pipe impedance.** The total field between the planes contains the impedance of the uniform pipe over the length between the planes. That part depends on the chosen domain length. The sweep therefore returns the impedance of the structure: the total-field impedance minus that of the same length of uniform pipe, whose $E_z$ at the test position is known from $\hat{\mathbf{e}}$. Below the middle between the planes the low-side pipe is the reference, above it the high-side pipe; with different pipes this split is a convention. The per-length pipe impedance is stored separately in `Z_pipe_per_length` for both planes, so it can be added back for the actual pipe length. It contains:
+- the direct and indirect longitudinal space charge, which vanishes for $\beta = 1$ in the continuum;
+- the resistive wall of SIBC pipes;
+- the numerical space charge (below).
+
+Differences of these effects inside the structure, e.g. the changed indirect space charge in a cavity gap, remain in the structure impedance.
+
+**Numerical longitudinal space charge.** On the FIT grid a free wave propagates with the discrete wavenumber $(2/\Delta z)\sin(k_z\Delta z/2)$, which is smaller than $k_z$, so grid waves are slower than $c$. A beam at exactly $v = c$ is effectively faster than light on the grid. It is not synchronous with the waves it drives, and its field acquires a small $E_z$. In a uniform pipe this gives a purely reactive, inductive impedance per unit length, proportional to $k^3\Delta z^2$. It acts like a space-charge impedance with a negative effective $1/\gamma^2 \approx -(k\Delta z)^2/12$, i.e. with the opposite sign of the physical, capacitive space charge. In a 2 × 2 cm pipe with $\Delta z = 3.75$ mm it is about $+57$ Ω/m at 3 GHz. It occurs in every frequency-domain $v = c$ sweep; the time-domain scheme is expected to show an analogous error, modified by the time step (not quantified here). With CPML it is part of `Z_pipe_per_length` and is not included in the structure impedance. Only its change inside the structure remains, which converges like $\Delta z^2$.
 
 
 ### 📥🗿 Geometry Importing & Embedded Boundaries

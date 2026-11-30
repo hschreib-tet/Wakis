@@ -22,7 +22,7 @@ def test_impedance_sweep_beam_on_requested_ez_line():
 
     sources = []
 
-    def capture(omega, source):
+    def capture(omega, source, matrix=None):
         sources.append(np.asarray(source).copy())
         return np.zeros(3 * solver.N, dtype=np.complex128)
 

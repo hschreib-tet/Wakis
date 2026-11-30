@@ -269,10 +269,22 @@ The frequency-domain solver `SolverFIT3D_FD` supports `pec`, `pmc`,
 `periodic` and `cpml`. Its CPML uses the same parameters and profiles as a
 complex coordinate stretch. Keep source planes outside the layers. The layers
 absorb poorly close to a waveguide cutoff. With CPML in z, the beam impedance
-sweep injects the beam between TF/SF planes as in time domain (beta = 1 and a
-straight vacuum pipe at the planes). The eigenmode solver and SIBC walls inside
-the layers are not supported with CPML yet; see the
-[physics guide](physicsguide.md).
+sweep injects the beam between TF/SF planes one cell inside the layers, for
+any beta. The pipe must be straight and uniformly meshed in z at the planes.
+The sweep then returns the impedance of the structure, without the uniform beam
+pipe between the planes. The per-length impedance of that pipe, in Ohm/m for
+the low and high plane, is stored separately and can be added back for the
+actual pipe length:
+
+```python
+f, Z = solver.impedance_sweep(frequencies, wake=wake)
+Z_pipe = solver.Z_pipe_per_length[:, 0]  # low-side pipe [Ohm/m]
+Z_with_pipe = Z + pipe_length * Z_pipe
+```
+
+For beta = 1 this per-length term is only the numerical space charge of the
+FIT grid (see the [physics guide](physicsguide.md)). The eigenmode solver and
+SIBC walls inside the layers are not supported with CPML yet.
 
 ### Accessing `solver`'s fields, matrices and simulation parameters
 Similarly to `grid`, the solver exposes its fields and parameters as attributes. Inspect the calculated timestep with:

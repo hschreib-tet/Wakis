@@ -5,6 +5,7 @@ PEC guide terminated by CPML layers at both z ends.
 
 import numpy as np
 import pytest
+import pyvista as pv
 from scipy.constants import c
 from scipy.constants import epsilon_0 as eps_0
 from scipy.sparse import csr_matrix, diags, hstack, vstack
@@ -130,51 +131,71 @@ def test_cpml_matches_stretched_coordinates():
     )
 
 
-def _empty_pipe_impedance(length, n_z, bc):
-    """Impedance of a 2 x 2 cm PEC pipe for an on-axis beta = 1 beam."""
-    half = 0.01
+def _pipe_solver(bc, stl=None):
+    """2 x 2 x 30 cm PEC pipe, 6 x 6 x 60 cells, optional PEC solid."""
+    half, length = 0.01, 0.3
+    solids = {} if stl is None else {"solid": str(stl)}
     grid = GridFIT3D(
-        -half, half, -half, half, -length / 2, length / 2, 7, 7, n_z, verbose=0
+        -half,
+        half,
+        -half,
+        half,
+        -length / 2,
+        length / 2,
+        7,
+        7,
+        61,
+        stl_solids=solids,
+        stl_materials={key: "pec" for key in solids},
+        verbose=0,
     )
-    solver = SolverFIT3D_FD(
+    return SolverFIT3D_FD(
         grid,
         bc_low=["pec", "pec", bc],
         bc_high=["pec", "pec", bc],
         n_pml=8,
+        use_stl=bool(solids),
         verbose=0,
     )
-    # k * 0.3 m = 6 pi: consistent with z periodicity for both lengths.
+
+
+@pytest.mark.parametrize("beta", [1.0, 0.5])
+def test_cpml_beam_empty_pipe(beta):
+    """
+    With CPML ends the beam runs between TF/SF planes whose incident field
+    is the exact discrete beam field of the uniform pipe. In an empty pipe
+    the structure impedance must therefore vanish to rounding, and the
+    per-length pipe impedance at both planes must equal Z / L of the same
+    pipe with periodic z (beam everywhere, no planes). For beta = 1 this is
+    the numerical space charge of the FIT z dispersion, for beta = 0.5
+    mainly the physical space charge.
+    """
+    # k * 0.3 m = 6 pi: consistent with the z periodicity.
+    frequency = np.array([3 * beta * c / 0.3])
+    wake = WakeSolver(beta=beta, xsource=0.0, ysource=0.0, xtest=0.0, ytest=0.0)
+    per_length = _pipe_solver("periodic").impedance_sweep(frequency, wake=wake)[1] / 0.3
+
+    solver = _pipe_solver("cpml")
+    impedance = solver.impedance_sweep(frequency, wake=wake)[1]
+
+    pipe = solver.Z_pipe_per_length[0]
+    np.testing.assert_allclose(pipe, per_length[0], rtol=1e-8)
+    assert abs(impedance[0]) < 1e-8 * abs(per_length[0]) * 0.3
+
+
+def test_cpml_beam_needs_uniform_pipe(tmp_path):
+    """A solid that reaches into the layers next to a TF/SF plane breaks the
+    uniform-pipe assumption of the incident field and must raise."""
+    stl = tmp_path / "block.stl"
+    pv.Box(bounds=(0.004, 0.01, -0.01, 0.01, -0.2, -0.1)).triangulate().save(stl)
+    solver = _pipe_solver("cpml", stl)
     wake = WakeSolver(beta=1.0, xsource=0.0, ysource=0.0, xtest=0.0, ytest=0.0)
-    return solver.impedance_sweep(np.array([3 * c / 0.3]), wake=wake)[1][0]
-
-
-def test_cpml_beam_empty_pipe():
-    """
-    An ultrarelativistic beam in an empty PEC pipe has no impedance in the
-    continuum. With CPML ends the beam runs between TF/SF planes. Below the
-    pipe cutoff no power may leak (real part ~ 0). The imaginary part is the
-    numerical longitudinal space-charge impedance of the FIT z dispersion,
-    proportional to the total-field length, plus a length-independent plane
-    term: its slope over the pipe length must equal Z/L of the same pipe
-    with periodic z (beam everywhere, no planes).
-    """
-    dz = 0.3 / 60
-    per_length = _empty_pipe_impedance(0.3, 61, "periodic") / 0.3
-    short = _empty_pipe_impedance(0.3, 61, "cpml")
-    long = _empty_pipe_impedance(0.6, 121, "cpml")
-
-    assert abs(short.real) < 1e-4 and abs(long.real) < 1e-4
-    np.testing.assert_allclose((long - short) / (60 * dz), per_length, rtol=1e-8)
+    with pytest.raises(ValueError, match="uniform pipe"):
+        solver.impedance_sweep(np.array([3e9]), wake=wake)
 
 
 def test_cpml_unsupported_solves():
-    """With CPML the lossless eigensolver must raise, and the beam sweep for
-    beta < 1, which the TF/SF templates do not cover."""
+    """With CPML the lossless eigensolver must raise."""
     solver = _guide(6)
     with pytest.raises(NotImplementedError, match="CPML"):
         solver.solve_eigenmodes(n_modes=2, target_frequency=FREQUENCY)
-    with pytest.raises(NotImplementedError, match="beta=1"):
-        solver.impedance_sweep(
-            np.array([FREQUENCY]),
-            wake=WakeSolver(beta=0.9, xsource=0.01, ysource=0.0),
-        )

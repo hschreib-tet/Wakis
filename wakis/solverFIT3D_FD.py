@@ -427,7 +427,7 @@ class SolverFIT3D_FD(
 
         return (mass + 1.0 / (1j * omega) * stiffness).tocsr()
 
-    def solve(self, omega, source):
+    def solve(self, omega, source, matrix=None):
         """
         Solve the frequency-domain FIT system
 
@@ -445,6 +445,9 @@ class SolverFIT3D_FD(
             Full electric source vector with shape (3*N,).
             Entries have units of ampere.
 
+        matrix : sparse matrix, optional
+            System matrix ``build_system_matrix(omega)``, if already built.
+
         Returns
         -------
         e : ndarray
@@ -459,7 +462,7 @@ class SolverFIT3D_FD(
                 f"source must have shape {(3 * self.N,)}, got {source.shape}."
             )
 
-        A = self.build_system_matrix(omega)
+        A = self.build_system_matrix(omega) if matrix is None else matrix
 
         source_red = source[self.free_E_idx]
 
