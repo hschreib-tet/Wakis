@@ -554,15 +554,17 @@ class RoutinesFDMixin:
         h_x, h_y = h[plane], h[plane + self.N]
         return 0.5 * np.real(np.sum(e_x * np.conj(h_y) - e_y * np.conj(h_x)))
 
-    def mode_amplitudes(self, e, modes, layer):
+    def mode_amplitudes(self, e, modes, layer, neighbour=None):
         """
         Amplitudes of waveguide modes in a field, at a z layer.
 
         In a z-uniform guide the field is a sum of discrete modes,
         e_m = sum_n a_n phi_n^(m - layer) e_n. The amplitudes a_n at
         ``layer`` are the least-squares fit of this sum to the field on
-        ``layer`` and its neighbour towards the domain centre; with all
-        modes that are present, the fit is exact.
+        ``layer`` and one neighbouring layer; with all modes that are
+        present, the fit is exact. Both layers must lie on the same side of
+        any TF/SF boundary: at a port, use the neighbour towards the
+        structure, which is in the total-field region of every excitation.
 
         Parameters
         ----------
@@ -573,13 +575,19 @@ class RoutinesFDMixin:
             backward; they may come from any layer of the uniform guide.
         layer : int
             z layer at which the amplitudes are referred.
+        neighbour : {-1, 1}, optional
+            Side of the second layer. Default: towards the domain centre.
 
         Returns
         -------
         ndarray of complex
             Amplitude of each mode at ``layer``.
         """
-        inner = layer + 1 if layer < self.Nz // 2 else layer - 1
+        if neighbour is None:
+            neighbour = 1 if layer < self.Nz // 2 else -1
+        if neighbour not in (-1, 1):
+            raise ValueError("neighbour must be -1 or 1.")
+        inner = layer + neighbour
         offset = self.Nx * self.Ny
         rows = self._layer_dofs(layer)
         columns = []

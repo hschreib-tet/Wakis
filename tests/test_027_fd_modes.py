@@ -292,3 +292,30 @@ def test_excite_mode_with_ez(tmp_path):
     )
     assert abs(a_backward - 1) < 1e-3
     assert abs(a_forward) < 1e-3
+
+
+def test_mode_amplitudes_neighbour():
+    """
+    A -z mode injected at a port below the domain centre: its total-field
+    region is the layers up to the port, so the decomposition must use the
+    neighbour below (neighbour=-1, towards the structure). The default
+    neighbour (towards the domain centre) would lie on the scattered side.
+    """
+    a, b, length, frequency = 0.02, 0.01, 0.3, 10e9
+    grid = GridFIT3D(0, a, 0, b, -length / 2, length / 2, 11, 6, 81, verbose=0)
+    solver = SolverFIT3D_FD(
+        grid,
+        bc_low=["pec", "pec", "cpml"],
+        bc_high=["pec", "pec", "cpml"],
+        n_pml=10,
+        verbose=0,
+    )
+    incident = solver.solve_modes(frequency, -0.05, n_modes=1, direction="-")[0]
+    reflected = solver.solve_modes(frequency, -0.05, n_modes=1, direction="+")[0]
+    e = solver.excite_mode(incident)
+    port = incident["layer"]
+    a_reflected, a_incident = solver.mode_amplitudes(
+        e, [reflected, incident], port, neighbour=-1
+    )
+    assert abs(a_incident - 1) < 1e-3
+    assert abs(a_reflected) < 1e-3
