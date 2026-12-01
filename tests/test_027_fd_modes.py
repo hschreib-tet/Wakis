@@ -6,7 +6,7 @@ Waveguide modes of the frequency-domain solver on a port plane
 import numpy as np
 import pytest
 import pyvista as pv
-from scipy.constants import c
+from scipy.constants import c, mu_0
 
 from wakis import GridFIT3D
 from wakis.solverFIT3D_FD import SolverFIT3D_FD
@@ -187,3 +187,43 @@ def test_mode_s_parameters(end):
         wall = solver.Nz - 1
         expected = -(incident["phi"] ** (2 * (wall - port)))
         np.testing.assert_allclose(a_back / a_in, expected, atol=1e-10)
+
+
+@pytest.mark.parametrize("direction", ["+", "-"])
+def test_mode_power(direction):
+    """
+    Propagating modes are normalized to carry 1 W (sign = direction) with
+    the discrete FIT Poynting flux, which is exactly conserved: the injected
+    TE10 of a 2 x 1 cm guide carries +-1 W through every half plane. It
+    differs from the continuum P = a b |E0|^2 beta / (4 omega mu0) only by the
+    z discretization factor sin(beta dz) / (beta dz).
+    """
+    a, b, length, frequency = 0.02, 0.01, 0.3, 10e9
+    grid = GridFIT3D(0, a, 0, b, -length / 2, length / 2, 11, 6, 81, verbose=0)
+    solver = SolverFIT3D_FD(
+        grid,
+        bc_low=["pec", "pec", "cpml"],
+        bc_high=["pec", "pec", "cpml"],
+        n_pml=10,
+        verbose=0,
+    )
+    sign = 1 if direction == "+" else -1
+    mode = solver.solve_modes(frequency, -sign * 0.05, n_modes=1, direction=direction)[
+        0
+    ]
+    port = mode["layer"]
+    e = solver.excite_mode(mode)
+    flux = [solver.power_flux(e, frequency, port + sign * j) for j in (5, 15, 25)]
+
+    dz = length / 80
+    beta = abs(mode["beta"].real)
+    ey = mode["e"][solver.N : 2 * solver.N].reshape(
+        (solver.Nx, solver.Ny, solver.Nz), order="F"
+    )[:, 0, port]
+    e0 = np.abs(ey).max() / (b / 5)
+    continuum = a * b * e0**2 * beta / (4 * 2 * np.pi * frequency * mu_0)
+
+    np.testing.assert_allclose(flux, sign, atol=1e-3)  # CPML reflection ~2e-5
+    np.testing.assert_allclose(
+        continuum * np.sin(beta * dz) / (beta * dz), 1.0, rtol=2e-3
+    )

@@ -507,6 +507,40 @@ class RoutinesFDMixin:
         )
         return self.solve(omega, source, matrix=A)
 
+    def power_flux(self, e, frequency, layer):
+        """
+        Time-averaged power [W] through the z half plane above ``layer``.
+
+        For the region of all electric DOFs up to node plane ``layer``, the
+        FIT power balance leaves as boundary term
+        P = 1/2 Re sum (e_x h_y^* - e_y h_x^*), with e_x, e_y on node plane
+        ``layer`` and h_x, h_y the dual-edge voltages of the faces at the
+        half plane above it (same index). It uses no areas, so conformal cuts
+        are included. h = -(1/(j omega)) Mnu C e; the half plane must lie
+        outside the CPML layers and away from SIBC faces.
+
+        Parameters
+        ----------
+        e : ndarray
+            Full electric grid-voltage vector, shape (3*N,).
+        frequency : float
+            Frequency [Hz].
+        layer : int
+            z index of the node plane below the half plane.
+
+        Returns
+        -------
+        float
+            Power along +z [W].
+        """
+        omega = 2.0 * np.pi * frequency
+        n_layer = self.Nx * self.Ny
+        plane = np.arange(n_layer) + layer * n_layer
+        h = -(self.Mnu @ (self.C @ e)) / (1j * omega)
+        e_x, e_y = e[plane], e[plane + self.N]
+        h_x, h_y = h[plane], h[plane + self.N]
+        return 0.5 * np.real(np.sum(e_x * np.conj(h_y) - e_y * np.conj(h_x)))
+
     def mode_amplitudes(self, e, modes, layer):
         """
         Amplitudes of waveguide modes in a field, at a z layer.
@@ -579,7 +613,9 @@ class RoutinesFDMixin:
             (complex, from phi = exp(-j beta dz)), ``neff`` = beta / k0,
             ``phi``, ``frequency``, ``direction``, ``layer`` (z index) and
             ``e`` (grid voltages of the layer, full vector of shape (3*N,),
-            largest entry real).
+            largest entry real). Propagating modes are normalized to carry
+            1 W at amplitude 1 (``power_flux``); evanescent modes, which carry
+            no power alone, keep a unit-norm profile.
         """
         if direction not in ("+", "-"):
             raise ValueError("direction must be '+' or '-'.")
@@ -644,6 +680,11 @@ class RoutinesFDMixin:
             e[index] = vector
             peak = e[np.argmax(np.abs(e))]
             e *= abs(peak) / peak
+            # Propagating modes carry 1 W along their direction at amplitude 1:
+            # the flux of the mode continued to the next layer.
+            if abs(abs(phi) - 1.0) <= 1e-8:
+                pair = e + phi * np.roll(e, self.Nx * self.Ny)
+                e /= np.sqrt(abs(self.power_flux(pair, frequency, plane)))
             modes.append(
                 {
                     "beta": beta,
