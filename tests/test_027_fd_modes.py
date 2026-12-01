@@ -227,3 +227,68 @@ def test_mode_power(direction):
     np.testing.assert_allclose(
         continuum * np.sin(beta * dz) / (beta * dz), 1.0, rtol=2e-3
     )
+
+
+def test_excite_mode_with_ez(tmp_path):
+    """
+    TM01 (with Ez) of a conformal round PEC pipe (r = 11 mm, h = 2 mm),
+    injected along -z at 12 GHz: the total-field region is the whole z layers
+    up to the port, matching the layers used by mode_amplitudes, so the
+    injected amplitude is 1. Forward and backward TM01 share their
+    transverse E (phase convention); their Ez are opposite at the same
+    position, i.e. on the edge half a cell above the plane
+    Ez_b = -Ez_f (phi_b / phi_f)^(1/2) = -Ez_f / phi_f.
+    """
+    radius, length, frequency = 0.011, 0.2, 12e9
+    stl = tmp_path / "pipe.stl"
+    pv.Cylinder(
+        radius=radius, height=length + 0.02, direction=(0, 0, 1), resolution=180
+    ).triangulate().save(stl)
+    grid = GridFIT3D(
+        -0.013,
+        0.013,
+        -0.013,
+        0.013,
+        -length / 2,
+        length / 2,
+        14,
+        14,
+        81,
+        stl_solids={"pipe": str(stl)},
+        stl_materials={"pipe": "vacuum"},
+        stl_material_types={"pipe": "normal"},
+        bg_material_type="pec",
+        geometry_mode="conformal",
+        verbose=0,
+    )
+    solver = SolverFIT3D_FD(
+        grid,
+        bg="pec",
+        use_stl=True,
+        bc_low=["pec", "pec", "cpml"],
+        bc_high=["pec", "pec", "cpml"],
+        n_pml=10,
+        verbose=0,
+    )
+    N = solver.N
+
+    def tm01(direction):
+        modes = solver.solve_modes(frequency, 0.04, n_modes=3, direction=direction)
+        return max(modes, key=lambda mode: np.abs(mode["e"][2 * N :]).max())
+
+    backward, forward = tm01("-"), tm01("+")
+    port = backward["layer"]
+    e = solver.excite_mode(backward)
+    a_forward, a_backward = solver.mode_amplitudes(e, [forward, backward], port)
+
+    scale = np.abs(forward["e"]).max()
+    np.testing.assert_allclose(
+        backward["e"][: 2 * N], forward["e"][: 2 * N], atol=1e-8 * scale
+    )
+    np.testing.assert_allclose(
+        backward["e"][2 * N :],
+        -forward["e"][2 * N :] / forward["phi"],
+        atol=1e-8 * scale,
+    )
+    assert abs(a_backward - 1) < 1e-3
+    assert abs(a_forward) < 1e-3

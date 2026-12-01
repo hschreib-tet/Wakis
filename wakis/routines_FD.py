@@ -106,58 +106,13 @@ class RoutinesFDMixin:
                 "Wake solver information not passed to SolverFIT3D_FD."
             )
 
-        beta = self.wake.beta
-
-        if beta <= 0.0:
-            raise ValueError("wake.beta must be greater than zero.")
-
-        velocity = beta * c_light
-
-        xs = self.wake.xsource
-        ys = self.wake.ysource
-
-        xt = self.wake.xtest
-        yt = self.wake.ytest
-
-        # Ez(i, j, :) lies on the primal grid lines (grid.x[i], grid.y[j]),
-        # as for the time-domain beam source.
-        x_ez = self.grid.x
-        y_ez = self.grid.y
-
-        ixs = np.abs(x_ez - xs).argmin()
-
-        iys = np.abs(y_ez - ys).argmin()
-
-        ixt = np.abs(x_ez - xt).argmin()
-
-        iyt = np.abs(y_ez - yt).argmin()
-
-        # Physical Ez edges k = 0 ... Nz-2 at the primal edge midpoints
-        # tz[1:Nz], as for the time-domain beam source. The last stored Ez
-        # is a zero-length ghost edge of the symmetric FIT stencil.
-        ez_path = slice(0, self.Nz - 1)
-
-        # A beam cut at a CPML face violates charge continuity. As in time
-        # domain, it then runs only between two TF/SF planes.
-        low_plane = self.bc_low[2].lower() == "cpml"
-        high_plane = self.bc_high[2].lower() == "cpml"
-        use_tfsf = low_plane or high_plane
+        beam = self._beam_setup()
+        ixs, iys, ixt, iyt = beam["ixs"], beam["iys"], beam["ixt"], beam["iyt"]
+        ez_path, z_path = beam["ez_path"], beam["z_path"]
+        use_tfsf, velocity = beam["use_tfsf"], beam["velocity"]
         if use_tfsf:
-            # One cell inside the layers, as in time domain: the rows coupled
-            # across a plane contain no stretched (s != 1) entries.
-            start = self.n_pml + 1 if low_plane else 0
-            stop = self.Nz - self.n_pml - 2 if high_plane else self.Nz - 1
-            planes = [p for p, used in ((start, low_plane), (stop, high_plane)) if used]
-            ez_path = slice(start, stop)
-            total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
-            total_field[:2, :, :, start : stop + 1] = True
-            total_field[2, :, :, start:stop] = True
-            total_field = np.concatenate([a.ravel(order="F") for a in total_field])
-            # Reference pipe of each z layer: low plane below the middle.
-            layer = np.arange(self.Nz)
-            reference = np.where(layer >= (start + stop) // 2, planes[-1], planes[0])
+            start, stop = beam["start"], beam["stop"]
             Z_pipe_per_length = np.full((len(frequencies), 2), np.nan, dtype=complex)
-        z_path = self.tz[ez_path.start + 1 : ez_path.stop + 1]
 
         # ----------------------------------------------------------
         # Frequencies to solve
@@ -271,51 +226,22 @@ class RoutinesFDMixin:
 
             k = omega / velocity
 
-            source.fromarray(zero_source.copy())
-
-            # Beam travelling in +z with exp(+j omega t)
-            source[
-                ixs,
-                iys,
-                ez_path,
-                "z",
-            ] = current * np.exp(-1j * k * z_path)
-
             A = self.build_system_matrix(omega)
-
+            beam_source, e_inc = self._beam_source(A, omega, beam, current)
             if use_tfsf:
-                # Exact incident field: the beam field of the uniform pipe at
-                # each plane, continued to every layer of its side.
-                e_inc = np.zeros(3 * self.N, dtype=np.complex128)
-                e_pipe_test = {}
-                for plane in planes:
-                    e_layers = self._pipe_beam_field(
-                        A, plane, k, ixs, iys, current, layers=layer[reference == plane]
-                    )
-                    e_inc += e_layers
-                    ez = e_layers[2 * self.N :].reshape(
-                        (self.Nx, self.Ny, self.Nz), order="F"
-                    )
-                    e_pipe_test[plane] = ez[ixt, iyt]
-
-                # Total field between the planes, scattered field outside:
-                # A e = -Q j + (A Q - Q A) e_inc, where the commutator acts
-                # only on DOFs coupled across a TF/SF plane.
-                source_array = source.toarray()
-                source_array[self.free_E_idx] -= self._tfsf_coupling(
-                    A, e_inc, total_field
-                )
-                source.fromarray(source_array)
+                ez_inc = e_inc[2 * self.N :].reshape(
+                    (self.Nx, self.Ny, self.Nz), order="F"
+                )[ixt, iyt]
+                e_pipe_test = {
+                    plane: np.where(beam["reference"] == plane, ez_inc, 0)
+                    for plane in beam["planes"]
+                }
 
             # ------------------------------------------------------
             # Solve for electric grid voltages e = Ds E
             # ------------------------------------------------------
 
-            e = self.solve(
-                omega,
-                source.toarray(),
-                matrix=A,
-            )
+            e = self.solve(omega, beam_source, matrix=A)
 
             # ------------------------------------------------------
             # Longitudinal impedance
@@ -401,6 +327,91 @@ class RoutinesFDMixin:
             Z_long,
         )
 
+    def _beam_setup(self):
+        """
+        Beam and test positions and the TF/SF planes of ``self.wake``.
+
+        With a CPML face in z the beam runs only between TF/SF planes one
+        cell inside the layers (a beam cut at the layer would violate charge
+        continuity); the rows coupled across a plane then contain no
+        stretched entries. A z face without CPML has no plane.
+        """
+        beta = self.wake.beta
+        if beta <= 0.0:
+            raise ValueError("wake.beta must be greater than zero.")
+
+        # Ez(i, j, :) lies on the primal grid lines (grid.x[i], grid.y[j]),
+        # as for the time-domain beam source.
+        beam = {
+            "velocity": beta * c_light,
+            "ixs": np.abs(self.grid.x - self.wake.xsource).argmin(),
+            "iys": np.abs(self.grid.y - self.wake.ysource).argmin(),
+            "ixt": np.abs(self.grid.x - self.wake.xtest).argmin(),
+            "iyt": np.abs(self.grid.y - self.wake.ytest).argmin(),
+        }
+        # Physical Ez edges k = 0 ... Nz-2 at the primal edge midpoints
+        # tz[1:Nz], as for the time-domain beam source. The last stored Ez
+        # is a zero-length ghost edge of the symmetric FIT stencil.
+        ez_path = slice(0, self.Nz - 1)
+        low_plane = self.bc_low[2].lower() == "cpml"
+        high_plane = self.bc_high[2].lower() == "cpml"
+        beam["use_tfsf"] = low_plane or high_plane
+        if beam["use_tfsf"]:
+            start = self.n_pml + 1 if low_plane else 0
+            stop = self.Nz - self.n_pml - 2 if high_plane else self.Nz - 1
+            planes = [p for p, used in ((start, low_plane), (stop, high_plane)) if used]
+            ez_path = slice(start, stop)
+            total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
+            total_field[:2, :, :, start : stop + 1] = True
+            total_field[2, :, :, start:stop] = True
+            # Reference pipe of each z layer: low plane below the middle.
+            layer = np.arange(self.Nz)
+            beam.update(
+                start=start,
+                stop=stop,
+                planes=planes,
+                total_field=np.concatenate([a.ravel(order="F") for a in total_field]),
+                reference=np.where(layer >= (start + stop) // 2, planes[-1], planes[0]),
+            )
+        beam["ez_path"] = ez_path
+        beam["z_path"] = self.tz[ez_path.start + 1 : ez_path.stop + 1]
+        return beam
+
+    def _beam_source(self, A, omega, beam, current):
+        """
+        Source vector of the beam at one frequency, for ``solve``.
+
+        Returns the full source vector and the incident field (None without
+        TF/SF planes). With TF/SF planes the incident field is the exact
+        discrete beam field of the uniform pipe at each plane, continued to
+        the layers of its side, and the source contains -Q j and the TF/SF
+        term: A e = -Q j + (A Q - Q A) e_inc.
+        """
+        k = omega / beam["velocity"]
+        source = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=np.complex128)
+        # Beam travelling in +z with exp(+j omega t)
+        source[2, beam["ixs"], beam["iys"], beam["ez_path"]] = current * np.exp(
+            -1j * k * beam["z_path"]
+        )
+        source = np.concatenate([a.ravel(order="F") for a in source])
+        if not beam["use_tfsf"]:
+            return source, None
+
+        layer = np.arange(self.Nz)
+        e_inc = np.zeros(3 * self.N, dtype=np.complex128)
+        for plane in beam["planes"]:
+            e_inc += self._pipe_beam_field(
+                A,
+                plane,
+                k,
+                beam["ixs"],
+                beam["iys"],
+                current,
+                layers=layer[beam["reference"] == plane],
+            )
+        source[self.free_E_idx] -= self._tfsf_coupling(A, e_inc, beam["total_field"])
+        return source, e_inc
+
     def _layer_dofs(self, k):
         """Full indices of z layer k: Ex, Ey on node plane k and Ez on edge k."""
         plane = np.arange(self.Nx * self.Ny) + k * self.Nx * self.Ny
@@ -464,9 +475,10 @@ class RoutinesFDMixin:
         Field of a waveguide mode injected through its port plane.
 
         The mode (from ``solve_modes``) is the incident field of a TF/SF
-        boundary at its plane: the total-field region is the side the mode
-        travels into (Ex, Ey on the plane and beyond, Ez on the edges
-        beyond), the other side holds only the scattered field. The incident
+        boundary at its plane: the total-field region is the z layers from
+        the port plane on in the direction the mode travels (a layer holds Ex,
+        Ey on its node plane and Ez on the edge above it), the other side
+        holds only the scattered field. The incident
         field is the Bloch continuation phi^m e of the mode on the layers
         next to the plane, an exact solution of the discrete equations of the
         uniform guide, so the injection is unidirectional to rounding.
@@ -488,11 +500,12 @@ class RoutinesFDMixin:
         A = self.build_system_matrix(omega)
 
         total_field = np.zeros((3, self.Nx, self.Ny, self.Nz), dtype=bool)
+        # Whole z layers (Ex, Ey on node plane m, Ez on edge m), as used by
+        # mode_amplitudes; any split is exact for an exact incident field.
         if mode["direction"] == "+":
             total_field[:, :, :, plane:] = True
         else:
-            total_field[:2, :, :, : plane + 1] = True
-            total_field[2, :, :, :plane] = True
+            total_field[:, :, :, : plane + 1] = True
         total_field = np.concatenate([a.ravel(order="F") for a in total_field])
 
         # The TF/SF term reaches one layer beyond the neighbours of the plane.
@@ -613,7 +626,8 @@ class RoutinesFDMixin:
             (complex, from phi = exp(-j beta dz)), ``neff`` = beta / k0,
             ``phi``, ``frequency``, ``direction``, ``layer`` (z index) and
             ``e`` (grid voltages of the layer, full vector of shape (3*N,),
-            largest entry real). Propagating modes are normalized to carry
+            largest transverse entry real and positive, so forward and backward
+            modes share their transverse E). Propagating modes are normalized to carry
             1 W at amplitude 1 (``power_flux``); evanescent modes, which carry
             no power alone, keep a unit-norm profile.
         """
@@ -678,7 +692,14 @@ class RoutinesFDMixin:
                 continue
             e = np.zeros(3 * self.N, dtype=np.complex128)
             e[index] = vector
-            peak = e[np.argmax(np.abs(e))]
+            # Phase convention: the largest transverse E entry is real and
+            # positive, so forward and backward modes share their transverse E
+            # (their Ez and transverse H have opposite signs).
+            # Symmetric modes have several equally large entries: take the
+            # first, which is the same at every port and for both directions.
+            transverse = np.abs(e[: 2 * self.N])
+            first = np.flatnonzero(transverse >= (1 - 1e-6) * transverse.max())[0]
+            peak = e[first]
             e *= abs(peak) / peak
             # Propagating modes carry 1 W along their direction at amplitude 1:
             # the flux of the mode continued to the next layer.
