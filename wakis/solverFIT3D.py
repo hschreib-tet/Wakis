@@ -23,7 +23,7 @@ from .conformal.stabilization import (
 )
 from .field import Field
 from .logger import Logger
-from .materials import VALID_MATERIAL_TYPES, material_lib
+from .materials import material_values
 from .plotting import PlotMixinSolver as PlotMixin
 from .routines import RoutinesMixin
 
@@ -66,7 +66,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         sigma_factor=1,
         pml_exp=4,
         source_type="direct",
-        bg=[1.0, 1.0, 0.0],
+        bg=None,
         verbose=2,
     ):
         """
@@ -127,10 +127,13 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             Exponent for CPML conductivity profile.
         source_type : str, optional
             Type of source injection: 'direct', or 'tfsf' for 'Total-Field/Scattered-Field'.
-        bg : sequence or str, optional
+        bg : sequence or str or None, optional
             Background material [eps_r, mu_r, sigma] or a material key from
-            the library. If a sigma value is provided conductivity handling is
-            enabled.
+            the library. None (default) takes the background of the grid
+            (``GridFIT3D(bg_material=...)``), vacuum if the grid has none. If
+            both are given they must agree, and on a conformal grid ``bg``
+            must match the background type its cuts were traced with. A
+            sigma > 0 enables conductivity handling.
         verbose : int or bool, optional
             Verbosity flag for initialization messages.
 
@@ -210,33 +213,32 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         self.iA = grid.iA
         self.tL = grid.tL.copy()  # will change with periodic BCs
         self.itA = grid.itA.copy()  # will change with periodic BCs
-        self.background = bg
+        # Background material, normally from the grid; ``background`` keeps
+        # the form it was given in (as logged), the values follow from it.
+        if bg is None:
+            self.background = grid.bg_material or [1.0, 1.0, 0.0]
+        else:
+            self.background = bg
+            if grid.bg_material is not None and material_values(bg) != grid.bg_material:
+                raise ValueError(
+                    f"The background is given to GridFIT3D (bg_material="
+                    f"{grid.bg_material!r}) and to SolverFIT3D (bg={bg!r}) with "
+                    "different values; set it on the grid only."
+                )
+            # The conformal cuts were traced with the grid's background type.
+            grid_type = grid.bg_material_type or "normal"
+            if grid.geometry_mode == "conformal" and (grid_type == "pec") != bool(
+                np.isinf(material_values(bg)[0])
+            ):
+                raise ValueError(
+                    f"The conformal grid traced its cuts with a {grid_type!r} "
+                    f"background, but SolverFIT3D got bg={bg!r}. Set the "
+                    "background on the grid: GridFIT3D(bg_material=...)."
+                )
 
         # Small-cut-cell treatment chosen in GridFIT3D (area floor case).
         self.conformal_area_floor = grid.conformal_area_floor
         self.conformal_min_edge_fraction = grid.conformal_min_edge_fraction
-
-        self.bg_material_type = getattr(
-            self.grid,
-            "bg_material_type",
-            None,
-        )
-
-        if self.bg_material_type is None:
-            # Backward compatibility for grids created before
-            # bg_material_type was introduced.
-            self.bg_material_type = self._infer_background_material_type(bg)
-
-            # The conformal grid traced its cuts treating the background as
-            # a normal material; a conductor background would contradict it.
-            if grid.geometry_mode == "conformal" and self.bg_material_type != "normal":
-                raise ValueError(
-                    f"The background {bg!r} is a conductor, but the conformal "
-                    "grid has no bg_material_type. Pass "
-                    f"bg_material_type={self.bg_material_type!r} to GridFIT3D."
-                )
-
-        self._validate_background_material(bg)
 
         self.region_material_types = self.grid.region_material_types
 
@@ -399,23 +401,10 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         # Materials
         if verbose:
             print("Adding material tensors...")
-        if type(bg) is str:
-            bg = material_lib[bg.lower()]
-
-        if len(bg) == 3 and bg[2] > 0.0:
-            self.eps_bg, self.mu_bg, self.sigma_bg = (
-                bg[0] * eps_0,
-                bg[1] * mu_0,
-                bg[2],
-            )
-            if not bg == [1.0, 1.0, 0.0]:
-                self.use_conductivity = True
-        else:
-            self.eps_bg, self.mu_bg, self.sigma_bg = (
-                bg[0] * eps_0,
-                bg[1] * mu_0,
-                0.0,
-            )
+        eps_r, mu_r, sigma = material_values(self.background)
+        self.eps_bg, self.mu_bg, self.sigma_bg = eps_r * eps_0, mu_r * mu_0, sigma
+        if sigma > 0.0:
+            self.use_conductivity = True
 
         self.ieps = Field(
             self.Nx,
@@ -510,8 +499,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
 
             self.tau = (1 / self.ieps.toarray()[mask]) / self.sigma.toarray()[mask]
 
-            # A conductive STL may end up without any active conductive DOF,
-            # e.g. a conformal PEC/SIBC wall whose DOFs are all eliminated.
+            # No active DOF may carry sigma, e.g. when a lossy solid is
+            # smaller than the mesh resolution.
             if self.tau.size and self.dt > self.tau.min():
                 self.dt = self.tau.min()
 
@@ -618,77 +607,6 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
 
         self.solverInitializationTime = time.time() - t0
         self.update_logger(["solverInitializationTime"])
-
-    def _infer_background_material_type(
-        self,
-        bg,
-    ):
-        """
-        Infer the material treatment that is unambiguously implied by
-        the supplied background material.
-
-        This is primarily retained for backward compatibility. New grids
-        should define ``grid.bg_material_type`` explicitly.
-        """
-        if isinstance(bg, str):
-            material_key = bg.lower()
-
-            if material_key == "pec":
-                return "pec"
-
-            if material_key not in material_lib:
-                raise ValueError(f"Unknown background material {bg!r}.")
-
-            material = material_lib[material_key]
-
-            if np.isinf(material[0]):
-                return "pec"
-
-            return "normal"
-
-        if np.isinf(bg[0]):
-            return "pec"
-
-        return "normal"
-
-    def _validate_background_material(
-        self,
-        bg,
-    ):
-        """
-        Check that the solver background material is compatible with
-        the material treatment declared by the grid.
-        """
-        declared_type = self.bg_material_type
-
-        if declared_type not in (VALID_MATERIAL_TYPES):
-            raise ValueError(
-                "Invalid grid background material "
-                f"type {declared_type!r}. "
-                f"Expected one of "
-                f"{VALID_MATERIAL_TYPES}."
-            )
-
-        inferred_type = self._infer_background_material_type(bg)
-
-        # PEC is unambiguous from the constitutive material:
-        # eps_r = infinity / material key "pec".
-        if declared_type == "pec" and inferred_type != "pec":
-            raise ValueError(
-                "The grid declares the background "
-                "as PEC, but the material passed "
-                f"to SolverFIT3D is {bg!r} and "
-                "does not represent a PEC."
-            )
-
-        if declared_type != "pec" and inferred_type == "pec":
-            raise ValueError(
-                "The material passed to "
-                "SolverFIT3D represents a PEC, "
-                "but the grid declares the "
-                "background material type as "
-                f"{declared_type!r}."
-            )
 
     def _move_CPML_to_mkl(self):
         self.dxy = mkl_sparse_mat(self.dxy)
@@ -992,6 +910,12 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         for key in self.stl_solids.keys():
             eps = self.stl_materials[key][0] * eps_0
             sigma = self.stl_materials[key][2]
+
+            # PEC and SIBC walls are conductors in the volumetric assignment:
+            # their DOFs are eliminated, so their conductivity never enters
+            # the field update.
+            if self.region_material_types[self.grid.region_key_to_id[key]] != "normal":
+                continue
 
             if sigma > 0.0:
                 self.use_conductivity = True
