@@ -4,18 +4,43 @@
 # ########################################### #
 
 import numpy as np
-from scipy.sparse import diags
+from scipy.sparse import bmat, diags
 from scipy.sparse.linalg import eigsh, spsolve
 
 from .routines_frequency_domain import RoutinesFrequencyDomainMixin
 from .solverFIT3D import SolverFIT3D
+
+try:
+    # Optional: Intel MKL PARDISO, a multithreaded sparse direct solver with
+    # nested-dissection ordering, much faster than SciPy's SuperLU for 3D FIT.
+    from pypardiso import PyPardisoSolver
+except ImportError:
+    PyPardisoSolver = None
 
 
 class SolverFIT3DFrequencyDomain(
     RoutinesFrequencyDomainMixin,
     SolverFIT3D,
 ):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, use_pardiso=None, **kwargs):
+        """
+        Frequency-domain FIT solver on the system matrices of SolverFIT3D.
+
+        Takes the arguments of SolverFIT3D, plus:
+
+        Parameters
+        ----------
+        use_pardiso : bool or None, optional
+            Linear solver for ``solve``: True uses Intel MKL PARDISO
+            (package ``pypardiso``), False SciPy's SuperLU. None (default)
+            uses PARDISO if ``pypardiso`` is installed.
+        """
+        if use_pardiso and PyPardisoSolver is None:
+            raise ImportError("use_pardiso=True needs the package 'pypardiso'.")
+        self.use_pardiso = (
+            PyPardisoSolver is not None if use_pardiso is None else use_pardiso
+        )
+
         bc_low = kwargs.get(
             "bc_low",
             ["Periodic", "Periodic", "Periodic"],
@@ -254,10 +279,7 @@ class SolverFIT3DFrequencyDomain(
 
         source_red = source[self.free_E_idx]
 
-        e_red = spsolve(
-            A,
-            -source_red,
-        )
+        e_red = self._solve_reduced(A, -source_red)
 
         e = np.zeros(
             3 * self.N,
@@ -267,6 +289,28 @@ class SolverFIT3DFrequencyDomain(
         e[self.free_E_idx] = e_red
 
         return e
+
+    def _solve_reduced(self, A, b):
+        """
+        Solve the reduced complex system A x = b.
+
+        PARDISO (``pypardiso``) takes real matrices only, so the complex
+        system is solved in its real form
+        [[Re A, -Im A], [Im A, Re A]] [Re x; Im x] = [Re b; Im b].
+        MKL's memory is released after the solve.
+        """
+        if not self.use_pardiso:
+            return spsolve(A, b)
+
+        n = A.shape[0]
+        A = A.tocsr()
+        real_form = bmat([[A.real, -A.imag], [A.imag, A.real]], format="csr")
+        pardiso = PyPardisoSolver()
+        try:
+            x = pardiso.solve(real_form, np.concatenate([b.real, b.imag]))
+        finally:
+            pardiso.free_memory(everything=True)
+        return x[:n] + 1j * x[n:]
 
     def solve_eigenmodes(
         self,

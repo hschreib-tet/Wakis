@@ -1,6 +1,9 @@
 """Longitudinal impedance sweep of the frequency-domain solver."""
 
+import importlib.util
+
 import numpy as np
+import pytest
 from scipy.constants import c
 
 from wakis import GridFIT3D, WakeSolver
@@ -54,7 +57,20 @@ def test_beam_position():
         assert ez[i, j, -1] == 0
 
 
-def test_impedance_near_resonance():
+BACKENDS = [
+    False,
+    pytest.param(
+        True,
+        marks=pytest.mark.skipif(
+            importlib.util.find_spec("pypardiso") is None,
+            reason="pypardiso not installed",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("use_pardiso", BACKENDS, ids=["scipy", "pardiso"])
+def test_impedance_near_resonance(use_pardiso):
     """
     Two independent paths to the impedance of a lossless 10 x 8 x 5 cm PEC
     box near its TM110 resonance: the direct solve (impedance_sweep) and the
@@ -62,12 +78,17 @@ def test_impedance_near_resonance():
     (eigenmode_longitudinal_impedance). Close to the pole the single mode
     dominates, so both agree up to the relative detuning. The impedance is
     purely reactive, and the field stored by a FieldMonitor reproduces it:
-    Z = -sum Ez dz exp(+j k z) / I on the beam line.
+    Z = -sum Ez dz exp(+j k z) / I on the beam line. Run with SciPy's
+    SuperLU and with MKL PARDISO.
     """
     a, b, length = 0.1, 0.08, 0.05
     grid = GridFIT3D(0, a, 0, b, 0, length, 11, 9, 6, verbose=0)
     solver = SolverFIT3DFrequencyDomain(
-        grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, verbose=0
+        grid,
+        bc_low=["pec"] * 3,
+        bc_high=["pec"] * 3,
+        use_pardiso=use_pardiso,
+        verbose=0,
     )
     wake = WakeSolver(beta=1.0, xsource=a / 2, ysource=b / 2, xtest=a / 2, ytest=b / 2)
 
