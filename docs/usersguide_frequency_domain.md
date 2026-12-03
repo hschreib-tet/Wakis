@@ -1,0 +1,109 @@
+# 🔁 Frequency domain: user's guide
+
+This page extends the [User's guide](usersguide.md) with the frequency-domain
+solver. The method and its limits are described in the
+[frequency-domain physics guide](physicsguide_frequency_domain.md).
+
+`SolverFIT3DFrequencyDomain` solves the same discrete Maxwell equations as
+`SolverFIT3D`, but for one frequency at a time: one sparse linear system per
+frequency instead of time stepping. It is useful for
+
+- the impedance at chosen frequencies, e.g. around a narrow resonance,
+  without a long wake and without truncation of slowly decaying fields,
+- high-Q and lossy structures alike, since conductive materials need no
+  time-step condition,
+- eigenmodes of closed lossless structures.
+
+## Setting up the solver
+
+The grid, the geometry and the materials are set up exactly as for the
+time-domain solver, in any geometry mode of the grid. The solver takes the
+same arguments as `SolverFIT3D`:
+
+```python
+from wakis import GridFIT3D, WakeSolver
+from wakis.solverFIT3D_frequency_domain import SolverFIT3DFrequencyDomain
+
+grid = GridFIT3D(xmin, xmax, ymin, ymax, zmin, zmax, Nx, Ny, Nz,
+                 stl_solids=stl_solids, stl_materials=stl_materials)
+
+solver = SolverFIT3DFrequencyDomain(grid,
+                                    bc_low=['pec', 'pec', 'pec'],
+                                    bc_high=['pec', 'pec', 'pec'],
+                                    use_stl=True, bg='pec')
+```
+
+- Supported boundary conditions are `pec`, `pmc` and `periodic`. Absorbing
+  boundaries (ABC, PML, CPML) are not supported yet.
+- The memory of a direct solve grows much faster than in time domain, about
+  `1 kB * N**(4/3)` for `N` unknowns (roughly three per cell): 4.6 GB for
+  100 000 and 100 GB for one million unknowns. The solver prints this
+  estimate (`solver.memory_estimate`, in bytes) and warns if it exceeds half
+  of the physical memory, so start with coarser meshes than in time domain.
+
+## Faster linear solver (optional)
+
+By default the systems are solved with SciPy's sparse direct solver. With
+the package `pypardiso` (Intel MKL PARDISO), the solves are multithreaded
+and typically more than ten times faster:
+
+```bash
+pip install wakis[pardiso]
+```
+
+The solver then uses PARDISO automatically. `use_pardiso=False` forces
+SciPy, `use_pardiso=True` requires PARDISO.
+
+## Beam-coupling impedance
+
+The longitudinal impedance is computed directly at the requested
+frequencies. A `WakeSolver` provides the beam velocity and the source and
+test positions:
+
+```python
+import numpy as np
+
+wake = WakeSolver(beta=1.0, xsource=0.0, ysource=0.0, xtest=0.0, ytest=0.0)
+frequencies = np.linspace(0.1e9, 2e9, 200)
+f, Z = solver.impedance_sweep(frequencies, wake=wake)
+```
+
+`Z` is complex [Ω], with the same sign convention as the time-domain
+impedance `wake.Z`; it is also stored in `solver.Z_long` and `wake.Z`. The
+beam line must not cross a perfect conductor. With `verbose`, a progress bar
+is shown.
+
+To look at the fields, pass a `FieldMonitor`; its frequencies are solved in
+addition and the complex E field [V/m] is stored as for a time-domain DFT:
+
+```python
+from wakis.field_monitors import FieldMonitor
+
+monitor = FieldMonitor(frequencies=[1.2e9])
+f, Z = solver.impedance_sweep(frequencies, wake=wake, field_monitor=monitor)
+Ez = monitor.get_components()['Ez'][0]  # shape (Nx, Ny, Nz)
+```
+
+## Eigenmodes
+
+For lossless structures (no conductivity), the eigenmodes nearest to a
+target frequency are found with
+
+```python
+frequencies, modes, eigenvalues = solver.solve_eigenmodes(n_modes=6,
+                                                          target_frequency=1e9)
+```
+
+Static gradient fields of the curl–curl operator can appear with frequency
+0 or NaN near small targets; they are not resonances and can be discarded.
+The impedance of a set of modes follows from the modal expansion:
+
+```python
+keep = np.isfinite(frequencies) & (frequencies > 0)
+Z_total, Z_modes = solver.eigenmode_longitudinal_impedance(
+    f, frequencies[keep], modes[:, keep], wake=wake)
+```
+
+The notebook `005_Frequency-domain-solver.ipynb` walks through a complete
+example: a cavity with a lossy shell, compared with the time-domain wake
+impedance, and the eigenmodes of its lossless version.
