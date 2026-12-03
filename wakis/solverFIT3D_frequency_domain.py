@@ -3,6 +3,9 @@
 # Copyright (c) CERN, 2024.                   #
 # ########################################### #
 
+import os
+import warnings
+
 import numpy as np
 from scipy.sparse import bmat, diags
 from scipy.sparse.linalg import eigsh, spsolve
@@ -16,6 +19,20 @@ try:
     from pypardiso import PyPardisoSolver
 except ImportError:
     PyPardisoSolver = None
+
+# Memory of a sparse direct factorization of a 3D FIT system with N unknowns,
+# alpha * N^(4/3) bytes (nested-dissection scaling). Calibrated on boxes and
+# cavities up to 7e4 unknowns: PARDISO 0.6-0.7 kB, SciPy's SuperLU 0.5-1.1 kB
+# (growing with N). A rough estimate for both.
+MEMORY_PER_UNKNOWN_4_3 = 1e3
+
+
+def _physical_memory():
+    """Total physical memory [bytes], or None where it cannot be read."""
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):
+        return None
 
 
 class SolverFIT3DFrequencyDomain(
@@ -75,6 +92,33 @@ class SolverFIT3DFrequencyDomain(
 
         self._build_active_e_dofs()
         self._assemble_operators()
+        self._check_memory()
+
+    def _check_memory(self):
+        """
+        Estimate the memory of one factorization of the system matrix.
+
+        Unlike time stepping, whose memory grows linearly with the number of
+        cells, a direct solve needs about 1 kB * N^(4/3) for N unknowns
+        (``memory_estimate`` [bytes]); e.g. 4.6 GB for 1e5 and 100 GB for 1e6
+        unknowns. Warns if this exceeds half of the physical memory.
+        """
+        n_unknowns = len(self.free_E_idx)
+        self.memory_estimate = MEMORY_PER_UNKNOWN_4_3 * n_unknowns ** (4 / 3)
+        if self.verbose:
+            print(
+                f"Frequency-domain system: {n_unknowns} unknowns, about "
+                f"{self.memory_estimate / 1e9:.2g} GB per factorization."
+            )
+        memory = _physical_memory()
+        if memory is not None and self.memory_estimate > 0.5 * memory:
+            warnings.warn(
+                f"The factorization of the {n_unknowns} unknowns needs about "
+                f"{self.memory_estimate / 1e9:.2g} GB, more than half of the "
+                f"{memory / 1e9:.2g} GB of physical memory. Coarsen the mesh or "
+                "use a machine with more memory.",
+                stacklevel=2,
+            )
 
     def _build_active_e_dofs(self):
         """

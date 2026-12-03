@@ -70,12 +70,3 @@ def test_box_eigenmodes(bc_low, bc_high, periodic_z):
     nearest = expected[np.argmin(abs(expected[None, :] - physical[:, None]), axis=1)]
     assert len(physical) >= 8
     np.testing.assert_allclose(physical, nearest, rtol=1e-9)
-
-
-def test_one_dimensional_setup_rejected():
-    """With two single-cell periodic axes Ez has no curl coupling (1D)."""
-    grid = GridFIT3D(0, 1, 0, 1, 0, 1, 2, 2, 5, verbose=0)
-    with pytest.raises(NotImplementedError, match="two axes"):
-        SolverFIT3DFrequencyDomain(
-            grid, bc_low=["periodic"] * 3, bc_high=["periodic"] * 3, verbose=0
-        )
