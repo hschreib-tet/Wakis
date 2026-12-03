@@ -35,15 +35,15 @@ def _physical_memory():
         return None
 
 
-class SolverFIT3DFrequencyDomain(
-    RoutinesFrequencyDomainMixin,
-    SolverFIT3D,
-):
+class SolverFIT3DFrequencyDomain(RoutinesFrequencyDomainMixin, SolverFIT3D):
     def __init__(self, *args, use_pardiso=None, **kwargs):
         """
         Frequency-domain FIT solver on the system matrices of SolverFIT3D.
 
-        Takes the arguments of SolverFIT3D, plus:
+        Solves A(omega) e = -j for the electric grid voltages e, with the
+        curl, material and metric matrices of the time-domain solver, so it
+        works for any geometry mode. Takes the arguments of SolverFIT3D
+        (boundary conditions: periodic, PEC, PMC), plus:
 
         Parameters
         ----------
@@ -58,38 +58,21 @@ class SolverFIT3DFrequencyDomain(
             PyPardisoSolver is not None if use_pardiso is None else use_pardiso
         )
 
-        bc_low = kwargs.get(
-            "bc_low",
-            ["Periodic", "Periodic", "Periodic"],
-        )
-
-        bc_high = kwargs.get(
-            "bc_high",
-            ["Periodic", "Periodic", "Periodic"],
-        )
-
-        supported_bcs = {
-            "periodic",
-            "pec",
-            "electric",
-            "pmc",
-            "magnetic",
+        bcs = {
+            bc.lower()
+            for bc in (
+                *kwargs.get("bc_low", ["periodic"] * 3),
+                *kwargs.get("bc_high", ["periodic"] * 3),
+            )
         }
-
-        requested_bcs = {bc.lower() for bc in (*bc_low, *bc_high)}
-
-        unsupported_bcs = requested_bcs - supported_bcs
-
-        if unsupported_bcs:
+        unsupported = bcs - {"periodic", "pec", "electric", "pmc", "magnetic"}
+        if unsupported:
             raise NotImplementedError(
-                "SolverFIT3DFrequencyDomain currently supports only "
-                "Periodic, PEC/Electric and PMC/Magnetic "
-                f"boundary conditions. Unsupported: "
-                f"{sorted(unsupported_bcs)}"
+                "SolverFIT3DFrequencyDomain supports periodic, PEC/electric and "
+                f"PMC/magnetic boundaries; unsupported: {sorted(unsupported)}"
             )
 
         super().__init__(*args, **kwargs)
-
         self._build_active_e_dofs()
         self._assemble_operators()
         self._check_memory()
@@ -122,15 +105,12 @@ class SolverFIT3DFrequencyDomain(
 
     def _build_active_e_dofs(self):
         """
-        Build the active electric degree-of-freedom set.
+        Electric DOFs of the reduced system (``active_E``, ``free_E_idx``).
 
-        Electric DOFs are inactive if they belong to a PEC material, to an
-        electric Dirichlet boundary (PEC wall or periodic high-side copy),
-        or to a zero-length ghost edge of the symmetric FIT stencil.
+        Inactive are DOFs in PEC material (ieps = 0), on PEC walls and
+        periodic high-side copies, and on the zero-length ghost edges of the
+        symmetric FIT stencil (L = 0).
         """
-
-        active_material = self.iDeps.diagonal() != 0.0
-
         # PEC walls and periodic high-side copies are imposed on the curl:
         # _apply_bc_to_C multiplies C by the electric boundary mask, which
         # zeros their columns. A zero column therefore marks a boundary DOF,
@@ -140,198 +120,75 @@ class SolverFIT3DFrequencyDomain(
                 "SolverFIT3DFrequencyDomain needs at least two axes with more than one cell."
             )
         active_boundary = np.asarray(abs(self.C).sum(axis=0)).ravel() != 0
-
-        # The last primal edge along each axis has zero length (L = 0).
-        active_edge = self.Ds.diagonal() != 0.0
-
-        self.active_E = active_material & active_boundary & active_edge
-
+        self.active_E = (
+            (self.iDeps.diagonal() != 0.0)
+            & active_boundary
+            & (self.Ds.diagonal() != 0.0)
+        )
         self.free_E_idx = np.flatnonzero(self.active_E)
 
     def _assemble_operators(self):
         """
-        Assemble the frequency-independent FIT operators.
+        Frequency-independent operators of the reduced system.
 
-        Only the electric unknown space is reduced. Magnetic DOFs remain
-        in the full space because magnetic/PMC boundary conditions are
-        already incorporated as zero rows in the curl matrix C.
+        Electric DOFs are reduced to ``free_E_idx``; magnetic DOFs stay in
+        the full space (PMC walls are zero rows of C). With the diagonal
+        matrices of SolverFIT3D:
 
-        Builds
-
-            Mnu
-            Meps
-            Msigma
-            SL = C_red.T @ Mnu @ C_red
-
-        with
-
-            C_red = C[:, free_E_idx].
+            C_red  = C[:, free_E_idx]
+            Mnu    = tDs iDmu iDa          (reluctance, magnetic DOFs)
+            Meps   = (Ds iDeps itDa)^-1    (permittivity, reduced)
+            Msigma = Dsigma (Ds itDa)^-1   (conductivity, reduced)
+            SL     = C_red^T Mnu C_red     (curl-curl stiffness)
         """
-
-        # ----------------------------------------------------------
-        # Reduced curl matrix
-        #
-        # Only electric DOFs are eliminated. The rows of C remain in
-        # the full magnetic space.
-        # ----------------------------------------------------------
-
-        C = self.C.tocsr()
-
-        self.C_red = C[
-            :,
-            self.free_E_idx,
-        ].tocsr()
-
-        # ----------------------------------------------------------
-        # Magnetic reluctance matrix
-        #
-        # Mnu = tDs * iDmu * iDa
-        #
-        # Mnu remains in the full magnetic space.
-        # ----------------------------------------------------------
-
-        Mnu_diag = self.tDs.diagonal() * self.iDmu.diagonal() * self.iDa.diagonal()
-
-        if np.any(~np.isfinite(Mnu_diag)):
-            raise RuntimeError("Non-finite entries found in magnetic material matrix.")
-
-        self.Mnu = diags(Mnu_diag).tocsr()
-
-        # ----------------------------------------------------------
-        # Electric permittivity matrix
-        #
-        # Meps = inv(Ds * iDeps * itDa)
-        #
-        # Only active electric DOFs are retained.
-        # ----------------------------------------------------------
-
-        inverse_Meps_diag = (
-            self.Ds.diagonal() * self.iDeps.diagonal() * self.itDa.diagonal()
-        )
-
-        inverse_Meps_red = inverse_Meps_diag[self.free_E_idx]
-
-        if np.any(~np.isfinite(inverse_Meps_red)):
-            raise RuntimeError("Non-finite entries found in electric material matrix.")
-
-        if np.any(inverse_Meps_red <= 0.0):
-            raise RuntimeError(
-                "Non-positive electric material/geometry "
-                "entry found on an active electric DOF."
-            )
-
-        self.Meps = diags(1.0 / inverse_Meps_red).tocsr()
-
-        # ----------------------------------------------------------
-        # Electric conductivity matrix
-        #
-        # Msigma = tDa * Dsigma * inv(Ds)
-        #
-        # Since itDa = inv(tDa):
-        #
-        # Msigma_diag = sigma / (Ds * itDa)
-        # ----------------------------------------------------------
-
-        conductivity_geometry = self.Ds.diagonal() * self.itDa.diagonal()
-
-        conductivity_geometry_red = conductivity_geometry[self.free_E_idx]
-
-        if np.any(~np.isfinite(conductivity_geometry_red)):
-            raise RuntimeError("Non-finite conductivity geometry factor.")
-
-        if np.any(conductivity_geometry_red <= 0.0):
-            raise RuntimeError(
-                "Non-positive conductivity geometry factor on an active electric DOF."
-            )
-
-        Msigma_diag = (
-            self.Dsigma.diagonal()[self.free_E_idx] / conductivity_geometry_red
-        )
-
-        self.Msigma = diags(Msigma_diag).tocsr()
-
-        # ----------------------------------------------------------
-        # Curl-curl / stiffness matrix
-        #
-        # C_red : (3N) x NE
-        # Mnu   : (3N) x (3N)
-        # SL    : NE x NE
-        # ----------------------------------------------------------
-
-        self.SL = (self.C_red.transpose() @ self.Mnu @ self.C_red).tocsr()
-
-    def build_system_matrix(
-        self,
-        omega,
-    ):
-        """
-        Build the reduced frequency-domain FIT system matrix.
-
-        The phasor convention is exp(+j*omega*t):
-
-            A(omega)
-                = Msigma
-                + j*omega*Meps
-                + 1/(j*omega) * SL
-        """
-
-        omega = float(omega)
-
-        if not np.isfinite(omega):
-            raise ValueError("omega must be finite.")
-
-        if omega <= 0.0:
-            raise ValueError("omega must be greater than zero.")
-
-        return (
-            self.Msigma + 1j * omega * self.Meps + 1.0 / (1j * omega) * self.SL
+        free = self.free_E_idx
+        self.C_red = self.C.tocsr()[:, free].tocsr()
+        self.Mnu = diags(
+            self.tDs.diagonal() * self.iDmu.diagonal() * self.iDa.diagonal()
         ).tocsr()
+        edge_over_face = (self.Ds.diagonal() * self.itDa.diagonal())[free]
+        self.Meps = diags(1.0 / (edge_over_face * self.iDeps.diagonal()[free])).tocsr()
+        self.Msigma = diags(self.Dsigma.diagonal()[free] / edge_over_face).tocsr()
+        self.SL = (self.C_red.T @ self.Mnu @ self.C_red).tocsr()
+
+    def build_system_matrix(self, omega):
+        """
+        Reduced system matrix for exp(+j omega t), omega [rad/s] > 0:
+
+            A(omega) = Msigma + j omega Meps + SL / (j omega)
+        """
+        omega = float(omega)
+        if not np.isfinite(omega) or omega <= 0.0:
+            raise ValueError("omega must be finite and positive.")
+        return (self.Msigma + 1j * omega * self.Meps + self.SL / (1j * omega)).tocsr()
 
     def solve(self, omega, source):
         """
-        Solve the frequency-domain FIT system
-
-            A(omega) e = -j
-
-        where e contains electric grid voltages and j is the
-        integrated electric current source on the dual faces.
+        Solve A(omega) e = -j for the electric grid voltages e [V].
 
         Parameters
         ----------
         omega : float
             Angular frequency [rad/s].
-
         source : array_like
-            Full electric source vector with shape (3*N,).
-            Entries have units of ampere.
+            Full electric current vector j [A] (currents through the dual
+            faces), shape (3*N,).
 
         Returns
         -------
         e : ndarray
-            Full electric grid-voltage vector with shape (3*N,).
-            Inactive PEC DOFs are zero.
+            Full electric grid-voltage vector, shape (3*N,); zero on inactive
+            DOFs.
         """
-
         source = np.asarray(source)
-
         if source.shape != (3 * self.N,):
             raise ValueError(
                 f"source must have shape {(3 * self.N,)}, got {source.shape}."
             )
-
-        A = self.build_system_matrix(omega)
-
-        source_red = source[self.free_E_idx]
-
-        e_red = self._solve_reduced(A, -source_red)
-
-        e = np.zeros(
-            3 * self.N,
-            dtype=np.complex128,
+        e = np.zeros(3 * self.N, dtype=np.complex128)
+        e[self.free_E_idx] = self._solve_reduced(
+            self.build_system_matrix(omega), -source[self.free_E_idx]
         )
-
-        e[self.free_E_idx] = e_red
-
         return e
 
     def _solve_reduced(self, A, b):
@@ -356,120 +213,54 @@ class SolverFIT3DFrequencyDomain(
             pardiso.free_memory(everything=True)
         return x[:n] + 1j * x[n:]
 
-    def solve_eigenmodes(
-        self,
-        n_modes=6,
-        target_frequency=None,
-    ):
+    def solve_eigenmodes(self, n_modes=6, target_frequency=None):
         """
-        Solve the lossless generalized electric-field eigenvalue problem.
-
-        The source-free frequency-domain FIT system is
-
-            SL @ e = omega**2 * Meps @ e,
-
-        where ``e`` is the reduced electric grid-voltage vector.
+        Lossless eigenmodes SL e = omega^2 Meps e of the reduced system.
 
         Parameters
         ----------
         n_modes : int, optional
-            Number of eigenmodes to compute.
-
+            Number of eigenmodes. Default 6.
         target_frequency : float, optional
-            Target frequency in Hz. If provided, shift-invert is used to
-            find the eigenmodes closest to this frequency.
-
-            If omitted, the smallest-magnitude eigenvalues are requested.
-            This may return curl-curl nullspace modes unless the nullspace
-            has been removed separately.
+            Target [Hz]: shift-invert returns the modes nearest to it.
+            Without it, the smallest-magnitude eigenvalues are requested.
+            Either way, static gradient fields of the curl-curl nullspace
+            (omega ~ 0, frequency 0 or NaN) can be among the results.
 
         Returns
         -------
         frequencies : ndarray
-            Eigenfrequencies in Hz, sorted in ascending order.
-
+            Eigenfrequencies [Hz], ascending; NaN for negative eigenvalues.
         modes : ndarray
-            Reduced electric grid-voltage eigenvectors. Shape is
-            ``(n_active_E_dofs, n_modes)``.
-
+            Reduced eigenvectors, shape (n_active_E_dofs, n_modes).
         eigenvalues : ndarray
-            Eigenvalues ``omega**2``.
+            Eigenvalues omega^2 [rad^2/s^2].
+
+        Raises
+        ------
+        NotImplementedError
+            For lossy systems (Msigma != 0).
         """
-
-        # ----------------------------------------------------------
-        # Lossless formulation only
-        # ----------------------------------------------------------
-
-        if self.Msigma.nnz != 0:
-            if np.any(np.abs(self.Msigma.diagonal()) > 0.0):
-                raise NotImplementedError(
-                    "The current eigenmode solver supports only "
-                    "lossless systems with Msigma = 0."
-                )
-
-        # ----------------------------------------------------------
-        # Generalized eigenvalue problem
-        #
-        #     SL e = lambda Meps e
-        #
-        # with
-        #
-        #     lambda = omega^2
-        # ----------------------------------------------------------
-
-        if target_frequency is not None:
+        if np.any(self.Msigma.diagonal() != 0.0):
+            raise NotImplementedError(
+                "The eigenmode solver supports lossless systems only."
+            )
+        if target_frequency is None:
+            eigenvalues, modes = eigsh(self.SL, k=n_modes, M=self.Meps, which="SM")
+        else:
             target_frequency = float(target_frequency)
-
             if not np.isfinite(target_frequency) or target_frequency <= 0.0:
-                raise ValueError(
-                    "target_frequency must be finite and greater than zero."
-                )
-
-            omega_target = 2.0 * np.pi * target_frequency
-
-            sigma = omega_target**2
-
+                raise ValueError("target_frequency must be finite and positive.")
             eigenvalues, modes = eigsh(
                 self.SL,
                 k=n_modes,
                 M=self.Meps,
-                sigma=sigma,
+                sigma=(2.0 * np.pi * target_frequency) ** 2,
                 which="LM",
             )
-
-        else:
-            eigenvalues, modes = eigsh(
-                self.SL,
-                k=n_modes,
-                M=self.Meps,
-                which="SM",
-            )
-
-        # ----------------------------------------------------------
-        # Sort
-        # ----------------------------------------------------------
-
         order = np.argsort(eigenvalues)
-
-        eigenvalues = eigenvalues[order]
-        modes = modes[:, order]
-
-        # ----------------------------------------------------------
-        # Convert omega^2 -> frequency
-        # ----------------------------------------------------------
-
+        eigenvalues, modes = eigenvalues[order], modes[:, order]
+        frequencies = np.full(eigenvalues.shape, np.nan)
         positive = eigenvalues > 0.0
-
-        frequencies = np.full(
-            eigenvalues.shape,
-            np.nan,
-            dtype=float,
-        )
-
         frequencies[positive] = np.sqrt(eigenvalues[positive]) / (2.0 * np.pi)
-
-        return (
-            frequencies,
-            modes,
-            eigenvalues,
-        )
+        return frequencies, modes, eigenvalues
