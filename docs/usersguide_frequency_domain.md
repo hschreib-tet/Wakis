@@ -96,6 +96,16 @@ frequencies, modes, eigenvalues = solver.solve_eigenmodes(n_modes=6,
 
 Static gradient fields of the curl–curl operator can appear with frequency
 0 or NaN near small targets; they are not resonances and can be discarded.
+`modes` are the reduced eigenvectors (one column per mode, grid voltages of
+the free electric DOFs), which the modal impedance below takes directly. For
+the fields, `eigenmode_fields` returns them like a `FieldMonitor`, as
+`{'Ex', 'Ey', 'Ez'}` arrays [V/m] of shape `(n_modes, Nx, Ny, Nz)`:
+
+```python
+fields = solver.eigenmode_fields(modes)
+Ez_first_mode = fields['Ez'][0]  # shape (Nx, Ny, Nz)
+```
+
 The impedance of a set of modes follows from the modal expansion:
 
 ```python

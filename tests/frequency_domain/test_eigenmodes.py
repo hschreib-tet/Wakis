@@ -70,3 +70,33 @@ def test_box_eigenmodes(bc_low, bc_high, periodic_z):
     nearest = expected[np.argmin(abs(expected[None, :] - physical[:, None]), axis=1)]
     assert len(physical) >= 8
     np.testing.assert_allclose(physical, nearest, rtol=1e-9)
+
+
+def test_eigenmode_fields():
+    """
+    eigenmode_fields returns the modes like FieldMonitor.get_components():
+    {'Ex', 'Ey', 'Ez'} of shape (n_modes, Nx, Ny, Nz) in V/m. The TM110 mode
+    of a PEC box has Ez = sin(pi x / a) sin(pi y / b), exactly at the nodes
+    of the FIT grid, and no transverse E.
+    """
+    grid = GridFIT3D(0, A, 0, B, 0, L, *(n + 1 for n in N_CELLS), verbose=0)
+    solver = SolverFIT3DFrequencyDomain(
+        grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, verbose=0
+    )
+    frequencies, modes, _ = solver.solve_eigenmodes(n_modes=4, target_frequency=2.4e9)
+    fields = solver.eigenmode_fields(modes)
+
+    shape = (len(frequencies), *(n + 1 for n in N_CELLS))
+    assert {name: field.shape for name, field in fields.items()} == dict.fromkeys(
+        ("Ex", "Ey", "Ez"), shape
+    )
+
+    tm110 = _box_frequencies(False)[0]
+    n = np.nanargmin(abs(frequencies - tm110))
+    ez = fields["Ez"][n][:, :, 0]  # first physical Ez edge layer
+    x, y = np.meshgrid(grid.x, grid.y, indexing="ij")
+    expected = np.sin(np.pi * x / A) * np.sin(np.pi * y / B)
+    np.testing.assert_allclose(
+        ez / ez[N_CELLS[0] // 2, N_CELLS[1] // 2], expected, atol=1e-8
+    )
+    assert np.abs(fields["Ex"][n]).max() < 1e-8 * np.abs(ez).max()

@@ -145,18 +145,26 @@ class RoutinesFrequencyDomainMixin:
             raise ValueError(
                 f"Frequency {frequency} Hz must occur exactly once in the FieldMonitor."
             )
-        lengths = self.Ds.diagonal()
-        E = Field(self.Nx, self.Ny, self.Nz, dtype=np.complex128)
-        E.fromarray(np.divide(e, lengths, out=np.zeros_like(e), where=lengths != 0))
+        components = self._field_components(e)
         if field_monitor.Ex_acc is None:
             field_monitor.shape = (self.Nx, self.Ny, self.Nz)
             field_monitor.xp = np
             shape = (len(field_monitor.frequencies), *field_monitor.shape)
             for name in ("Ex_acc", "Ey_acc", "Ez_acc"):
                 setattr(field_monitor, name, np.zeros(shape, dtype=np.complex128))
-        field_monitor.Ex_acc[matches[0]] = E.to_matrix("x")
-        field_monitor.Ey_acc[matches[0]] = E.to_matrix("y")
-        field_monitor.Ez_acc[matches[0]] = E.to_matrix("z")
+        for name in ("Ex", "Ey", "Ez"):
+            getattr(field_monitor, f"{name}_acc")[matches[0]] = components[name]
+
+    def _field_components(self, e):
+        """
+        E field [V/m] of full grid voltages ``e`` (shape (3*N,)), as
+        {'Ex', 'Ey', 'Ez'} with arrays of shape (Nx, Ny, Nz): the voltages are
+        divided by the edge lengths, zero-length ghost edges give zero.
+        """
+        lengths = self.Ds.diagonal()
+        E = Field(self.Nx, self.Ny, self.Nz, dtype=e.dtype)
+        E.fromarray(np.divide(e, lengths, out=np.zeros_like(e), where=lengths != 0))
+        return {f"E{d}": E.to_matrix(d) for d in "xyz"}
 
     def eigenmode_longitudinal_impedance(
         self, frequencies, eigenfrequencies, eigenvectors, wake=None, skip_cells=0

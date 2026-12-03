@@ -264,3 +264,30 @@ class SolverFIT3DFrequencyDomain(RoutinesFrequencyDomainMixin, SolverFIT3D):
         positive = eigenvalues > 0.0
         frequencies[positive] = np.sqrt(eigenvalues[positive]) / (2.0 * np.pi)
         return frequencies, modes, eigenvalues
+
+    def eigenmode_fields(self, modes):
+        """
+        E fields [V/m] of eigenmodes, in the form of ``FieldMonitor``.
+
+        Parameters
+        ----------
+        modes : ndarray
+            Reduced eigenvectors from ``solve_eigenmodes``, shape
+            (n_active_E_dofs, n_modes), or one mode of shape
+            (n_active_E_dofs,).
+
+        Returns
+        -------
+        dict
+            {'Ex', 'Ey', 'Ez'}, each of shape (n_modes, Nx, Ny, Nz), like
+            ``FieldMonitor.get_components()`` with modes instead of
+            frequencies. The normalization is that of the eigenvectors.
+        """
+        modes = np.asarray(modes).reshape(len(self.free_E_idx), -1)
+        fields = {name: [] for name in ("Ex", "Ey", "Ez")}
+        for mode in modes.T:
+            e = np.zeros(3 * self.N, dtype=mode.dtype)
+            e[self.free_E_idx] = mode
+            for name, component in self._field_components(e).items():
+                fields[name].append(component)
+        return {name: np.array(components) for name, components in fields.items()}
