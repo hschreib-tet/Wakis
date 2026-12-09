@@ -585,13 +585,15 @@ def edge_diagnostic_masks(grid, grid_type, direction):
 
 def warn_diagnostics(diagnostics):
     """
-    Warn about edges with geometry thinner than the mesh resolution and
-    edges where the STL crossings and point classification disagree.
+    Warn about edges with geometry thinner than the mesh resolution, edges
+    where the STL crossings and point classification disagree, and edges
+    where a background gap between two solids was closed.
 
-    ``diagnostics[grid_type][direction]`` holds the ``thin_feature`` and
-    ``inconsistent`` edges of the backend as geometry indices (n, 3).
+    ``diagnostics[grid_type][direction]`` holds the ``thin_feature``,
+    ``inconsistent`` and ``closed_gap`` edges of the backend as geometry
+    indices (n, 3).
     """
-    counts = {"thin_feature": 0, "inconsistent": 0}
+    counts = {"thin_feature": 0, "inconsistent": 0, "closed_gap": 0}
     for grid_type in ("primal", "dual"):
         for direction in ("x", "y", "z"):
             for key in counts:
@@ -611,6 +613,13 @@ def warn_diagnostics(diagnostics):
             "with the grid point classification and receive no or an ambiguous "
             "conformal correction. Check that the STL solids are closed "
             "and not tangent to grid points."
+        )
+    if counts["closed_gap"]:
+        messages.append(
+            f"{counts['closed_gap']} edges cross a background gap thinner than "
+            "the mesh between two different solids, e.g. a wall shared by two "
+            "STL solids; the gap is closed. Define a thin gap that matters as "
+            "an STL solid."
         )
     if messages:
         warnings.warn(

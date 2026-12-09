@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
 
-from .conformal import plotting as mesh_plot
+from .conformal import plotting as conformal_plotting
 
 
 class PlotMixinSolver:
@@ -1665,7 +1665,7 @@ class PlotMixinSolver:
         area. Conductivity is shown on a logarithmic scale, with sigma = 0
         in white.
         """
-        return mesh_plot.plot_mesh_materials(
+        return conformal_plotting.plot_mesh_materials(
             self,
             grid_type=grid_type,
             normal=normal,

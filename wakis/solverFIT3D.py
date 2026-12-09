@@ -754,7 +754,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
     def _apply_stl_materials_conformal(self):
         """
         Assign STL materials from the conformal geometry
-        (``ConformalGeometry.assign_materials``).
+        (``Conformal.assign_materials``).
         """
         self.stl_solids = self.grid.stl_solids
         self.stl_materials = self.grid.stl_materials

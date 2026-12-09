@@ -10,7 +10,7 @@ import numpy as np
 import pyvista as pv
 from scipy.optimize import least_squares
 
-from .conformal import ConformalGeometry
+from .conformal import Conformal
 from .field import Field
 from .logger import Logger
 from .materials import material_colors, material_lib, material_values
@@ -151,7 +151,7 @@ class GridFIT3D(PlotMixin):
             Conformal mode only: intersection method (``"method"``),
             tolerance (``"tol"``) and small-cut-cell stabilization
             (``"stabilization"``, ``"area_floor"``, ``"min_edge_fraction"``);
-            keys and defaults in ``conformal.ConformalGeometry``, which keeps
+            keys and defaults in ``conformal.Conformal``, which keeps
             the validated settings and the cut data as ``grid.conformal``.
         subpixel_smoothing : bool, default False
             Oversample non-vacuum STL solids around each staggered field sample
@@ -202,7 +202,7 @@ class GridFIT3D(PlotMixin):
             Inactive terminal storage planes are false.
         stl_solids, stl_materials, stl_colors : dict
             STL solid file paths, materials, and colors.
-        conformal : ConformalGeometry or None
+        conformal : Conformal or None
             Settings, node classification and cut data of the conformal
             geometry; None in staircase mode.
         (...)
@@ -233,7 +233,7 @@ class GridFIT3D(PlotMixin):
             raise ValueError("conformal_options requires geometry_mode='conformal'.")
         self.conformal = None
         if self.geometry_mode == "conformal":
-            self.conformal = ConformalGeometry(conformal_options, self.bg_material)
+            self.conformal = Conformal(conformal_options, self.bg_material)
 
         # Grid data
         # generate from file
@@ -1333,7 +1333,7 @@ class GridFIT3D(PlotMixin):
 
             self.conformal = None
             if self.geometry_mode == "conformal":
-                self.conformal = ConformalGeometry.load_from_h5(hf["conformal"], self)
+                self.conformal = Conformal.load_from_h5(hf["conformal"], self)
                 if self.stl_solids:
                     self.conformal.build(self)
 

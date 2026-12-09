@@ -129,6 +129,53 @@ def test_surface_on_grid_planes(tmp_path):
             assert not inconsistent.any(), (grid_type, direction)
 
 
+@pytest.mark.parametrize("separate", [True, False])
+def test_background_gap_between_solids(tmp_path, separate):
+    """Two vacuum boxes in a PEC background leave a PEC wall of 20% of a
+    cell between them, inside the cells [0.4, 0.5]. As two STL solids, the
+    wall lies between two different surfaces, as at a wall shared by two
+    separately triangulated solids: the gap is closed and reported, and the
+    edges across it stay open. As one solid with two parts, the wall is
+    bounded twice by the same surface, a real thin wall: it is kept and the
+    cells around it are filled, so the edges across it are eliminated."""
+    boxes = [
+        pv.Box(bounds=bounds).triangulate()
+        for bounds in ((0, 0.43, -1, 2, -1, 2), (0.45, 1, -1, 2, -1, 2))
+    ]
+    if separate:
+        stl_solids = {f"vac{n}": str(tmp_path / f"vac{n}.stl") for n in range(2)}
+        for box, path in zip(boxes, stl_solids.values()):
+            box.save(path)
+    else:
+        stl_solids = {"vac": str(tmp_path / "vac.stl")}
+        (boxes[0] + boxes[1]).extract_surface(algorithm="dataset_surface").save(
+            stl_solids["vac"]
+        )
+    with pytest.warns(UserWarning) as record:
+        grid = GridFIT3D(
+            *(0, 1) * 3,
+            11,
+            11,
+            11,
+            stl_solids=stl_solids,
+            stl_materials={key: "vacuum" for key in stl_solids},
+            bg_material="pec",
+            geometry_mode="conformal",
+            stl_method="legacy",
+            verbose=0,
+        )
+    message = str(record[0].message)
+    closed = grid.conformal.diagnostics["primal"]["x"]["closed_gap"]
+    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    across = solver.ieps.to_matrix("x")[4, 1:-1, 1:-1]  # x-edges [0.4, 0.5]
+    if separate:
+        assert "gap is closed" in message and len(closed) > 0
+        assert np.all(across > 0)
+    else:
+        assert "gap is closed" not in message and len(closed) == 0
+        assert not across.any()
+
+
 def test_thin_gap_in_conductor(tmp_path):
     """A dielectric gap of 30% of a cell lies between two node planes of a
     PEC background, so every node is in PEC. Ray tracing reconstructs face

@@ -38,7 +38,7 @@ CONFORMAL_BACKENDS = {"raytracing": trace_intersections}
 OPTIONS = ("method", "tol", "stabilization", "area_floor", "min_edge_fraction")
 
 
-class ConformalGeometry:
+class Conformal:
     """
     Settings and cut data of a conformal ``GridFIT3D``.
 

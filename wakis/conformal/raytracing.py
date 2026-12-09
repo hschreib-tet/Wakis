@@ -16,7 +16,7 @@ diagnostics; the faces are split along the crossings in
 ``intersections.py``.
 
 The entry point is ``trace_intersections(grid)``, called by
-``ConformalGeometry.build`` for ``conformal_options={"method": "raytracing"}``.
+``Conformal.build`` for ``conformal_options={"method": "raytracing"}``.
 
 Limits: faces are split along one straight line between two cut points, so
 a face pierced by an edge or tip of a solid, or crossed by two separate
@@ -106,7 +106,7 @@ def _trace_grid_line(
 
         for n in np.nonzero(inside)[0]:
             edge_alphas = [(int(edge[n]), float(np.clip(alpha[n], 0.0, 1.0)))]
-            # A hit on a grid node (within the STL tolerance) belongs to
+            # A hit on a grid node (within the tolerance) belongs to
             # both edges at that node.
             if edge_alphas[0][1] <= grid.conformal.tol and edge[n] > 0:
                 edge_alphas.append((int(edge[n]) - 1, 1.0))
@@ -132,8 +132,8 @@ def _group_crossings(hits, axis, node_tolerance):
     """
     Group the STL hits of one edge by position and keep the crossings.
 
-    Hits within ``node_tolerance`` (the STL tolerance, a fraction of the
-    edge) belong to one geometric point: a line through a shared triangle
+    Hits within ``node_tolerance`` (``conformal_options["tol"]``, a fraction
+    of the edge) belong to one geometric point: a line through a shared triangle
     edge or vertex, whose hits differ by the rounding of the
     single-precision STL vertices, or coincident surfaces of different
     solids. A layer thinner than the tolerance therefore drops out. A surface crosses the edge there if
@@ -189,15 +189,6 @@ def _group_crossings(hits, axis, node_tolerance):
     return crossings
 
 
-# Interior pieces of an edge shorter than this fraction of the edge and
-# bounded by the surfaces of two different STL solids are not treated as
-# material of their own: coincident surfaces (the same wall triangulated
-# twice) leave such slivers. Measured spreads of coincident surfaces are a
-# few percent of an edge. Pieces bounded twice by the same surface are real
-# thin layers (a coating, a clipped corner) and are kept.
-_SLIVER_FRACTION = 0.1
-
-
 def _resolve_edge_interfaces(crossing_groups, start_inside):
     """
     Reconstruct the material along one edge and return its interfaces.
@@ -205,11 +196,14 @@ def _resolve_edge_interfaces(crossing_groups, start_inside):
     Every crossing of a solid's surface toggles whether the edge is
     inside that solid; the material at a point is the last-listed solid
     containing it (later solids overwrite earlier ones), or the
-    background. Interior pieces shorter than ``_SLIVER_FRACTION`` of the
-    edge between the surfaces of two different solids (coincident walls)
-    are removed, so that their two bounding crossings form a single
-    interface. Crossings of surfaces covered by a later solid do not
-    change the material and drop out.
+    background. Background pieces inside the edge between the surfaces of
+    two different solids are closed, so that their two bounding crossings
+    form a single interface: a wall shared by two separately triangulated
+    solids leaves such a gap, and only a length could tell it from a real
+    gap thinner than a cell. Background pieces bounded twice by the same
+    surface (e.g. a thin wall between two folds of one vacuum solid) and
+    pieces of STL solids are kept. Crossings of surfaces covered by a
+    later solid do not change the material and drop out.
 
     Parameters
     ----------
@@ -227,9 +221,8 @@ def _resolve_edge_interfaces(crossing_groups, start_inside):
         that form it.
     widths : list of float
         Share of the edge of each region piece.
-    thin_layer : bool
-        True if an interior piece thinner than the sliver limit remains: a
-        real layer (a coating, a clipped corner).
+    closed_gap : bool
+        True if a background gap between two solids was closed.
     """
     inside = dict(start_inside)
 
@@ -265,27 +258,27 @@ def _resolve_edge_interfaces(crossing_groups, start_inside):
 
     merge_equal_neighbours()
 
+    closed_gap = False
     while len(regions) > 2:
-        # Slivers between two different surfaces: coincident walls.
-        slivers = [
+        gaps = [
             t
             for t in range(1, len(regions) - 1)
-            if widths[t] < _SLIVER_FRACTION
+            if regions[t] == 0
             and not surfaces(interfaces[t - 1]) & surfaces(interfaces[t])
         ]
-        if not slivers:
+        if not gaps:
             break
-        t = min(slivers, key=lambda t: widths[t])
-        # The sliver's two bounding crossings form one interface.
+        t = min(gaps, key=lambda t: widths[t])
+        # The gap's two bounding crossings form one interface.
         interfaces[t - 1] = interfaces[t - 1] + interfaces.pop(t)
         widths[t - 1] += 0.5 * widths[t]
         widths[t + 1] += 0.5 * widths[t]
         widths.pop(t)
         regions.pop(t)
         merge_equal_neighbours()
+        closed_gap = True
 
-    thin_layer = any(widths[t] < _SLIVER_FRACTION for t in range(1, len(regions) - 1))
-    return regions, interfaces, widths, thin_layer
+    return regions, interfaces, widths, closed_gap
 
 
 def _select_interface_hit(grid, groups, left_region, right_region):
@@ -361,14 +354,14 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
         reconstructed pieces (``normal``: of the first interface bounding
         the region). Normal layers inside an edge between two conductor
         nodes are not listed.
-    thin_feature, inconsistent : bool
+    thin_feature, inconsistent, closed_gap : bool
         Diagnostics of the edge.
     """
     crossing_groups = _group_crossings(hits, axis, grid.conformal.tol)
     if not crossing_groups:
-        return None, [], False, False
+        return None, [], False, False, False
 
-    regions, interfaces, widths, thin_layer = _resolve_edge_interfaces(
+    regions, interfaces, widths, closed_gap = _resolve_edge_interfaces(
         crossing_groups, start_inside
     )
 
@@ -390,7 +383,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
         retry = _resolve_edge_interfaces(clean, start_inside)
         if retry[0][0] == start and retry[0][-1] == end:
             crossing_groups = clean
-            regions, interfaces, widths, thin_layer = retry
+            regions, interfaces, widths, closed_gap = retry
             consistent = True
 
     # Crossings that contradict the point classification (an open
@@ -399,14 +392,14 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
     if not consistent:
         regions, interfaces = [start, end], [crossing_groups]
 
-    # Only covered surfaces or slivers: no material change.
+    # Only covered surfaces or closed gaps: no material change.
     if not interfaces:
-        return None, [], thin_layer, not consistent
+        return None, [], False, not consistent, closed_gap
 
     # A layer thinner than the mesh: a thin coating, a feature inside one
     # material (same material at both ends), or several interfaces of
     # which only one is represented by the crossing.
-    thin_feature = consistent and (thin_layer or start == end or len(interfaces) > 1)
+    thin_feature = consistent and (start == end or len(interfaces) > 1)
 
     candidates = [
         _select_interface_hit(grid, groups, left, right)
@@ -430,7 +423,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
 
     # Same material at both ends: no interface to represent.
     if start == end:
-        return None, parts, thin_feature, not consistent
+        return None, parts, thin_feature, not consistent, closed_gap
     # Several interfaces in one edge: only one can be represented. A
     # conductor endpoint keeps its own wall (a coating on it is dropped,
     # not the wall moved); otherwise use the interface nearest the edge
@@ -447,7 +440,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
             (start, crossing["alpha"], crossing["normal"]),
             (end, 1.0 - crossing["alpha"], crossing["normal"]),
         ]
-    return crossing, parts, thin_feature, not consistent
+    return crossing, parts, thin_feature, not consistent, closed_gap
 
 
 def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
@@ -467,9 +460,9 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     fractions : EdgeFractions
         The parts of the cut edges per region.
     diagnostics : dict of ndarray
-        ``thin_feature`` and ``inconsistent`` edges as geometry indices
-        (n, 3); inconsistent includes material transitions without a
-        crossing.
+        ``thin_feature``, ``inconsistent`` and ``closed_gap`` edges as
+        geometry indices (n, 3); inconsistent includes material transitions
+        without a crossing.
     """
     axis = "xyz".index(direction)
     coordinates = node_coordinates(grid, grid_type)
@@ -495,7 +488,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
 
     records = {"index": [], "alpha": [], "normal": []}
     part_records = {"index": [], "region": [], "fraction": [], "normal": []}
-    diagnostics = {"thin_feature": [], "inconsistent": []}
+    diagnostics = {"thin_feature": [], "inconsistent": [], "closed_gap": []}
     for line in lines:
         line_hits = _trace_grid_line(grid, grid_type, direction, line, surfaces)
         if not line_hits:
@@ -529,7 +522,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
                 region_id: bool(node_masks[key][edge_index])
                 for key, region_id in conformal.region_key_to_id.items()
             }
-            crossing, parts, thin, inconsistent = _resolve_edge(
+            crossing, parts, thin, inconsistent, closed_gap = _resolve_edge(
                 grid,
                 hits,
                 axis,
@@ -542,6 +535,8 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
                 diagnostics["thin_feature"].append(edge_index)
             if inconsistent:
                 diagnostics["inconsistent"].append(edge_index)
+            if closed_gap:
+                diagnostics["closed_gap"].append(edge_index)
             for region, fraction, normal in parts:
                 part_records["index"].append(edge_index)
                 part_records["region"].append(region)
@@ -571,11 +566,9 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     if diagnostics["inconsistent"]:
         inconsistent[tuple(np.array(diagnostics["inconsistent"]).T)] = True
     diagnostics = {
-        "thin_feature": np.array(diagnostics["thin_feature"], dtype=np.int64).reshape(
-            -1, 3
-        ),
-        "inconsistent": np.argwhere(inconsistent | missing),
-    }
+        key: np.array(diagnostics[key], dtype=np.int64).reshape(-1, 3)
+        for key in ("thin_feature", "closed_gap")
+    } | {"inconsistent": np.argwhere(inconsistent | missing)}
 
     if grid.verbose:
         print(f"    * {grid_type} {direction}-edges: {len(cuts.alpha)} crossings")
@@ -604,8 +597,8 @@ def trace_intersections(grid):
         The represented crossings (``EdgeIntersections``) per grid type and
         direction, for the face split and the mesh plot.
     diagnostics : dict
-        Per grid type and direction, ``thin_feature`` and ``inconsistent``
-        edges as geometry indices (n, 3).
+        Per grid type and direction, ``thin_feature``, ``inconsistent`` and
+        ``closed_gap`` edges as geometry indices (n, 3).
     """
     surfaces, facet_planes = _load_stl_surfaces(grid)
     edge_fractions, edge_intersections, diagnostics = {}, {}, {}
