@@ -162,9 +162,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
     ieps = {d: solver.ieps.to_matrix(d) for d in "xyz"}
     # The cut-cell metrics only exist when the solver applies the STL
     # materials (use_stl=True); otherwise show the uncut mesh.
-    conformal = (
-        grid.geometry_mode == "conformal" and solver.area_floored_faces is not None
-    )
+    conformal = grid.geometry_mode == "conformal" and solver.use_stl
     empty_polygons = np.empty((0, 6, 2))
     material_polygons, pec_polygons = empty_polygons, empty_polygons
     polygon_values = np.empty(0)
@@ -187,7 +185,9 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
         floored = np.zeros(values.shape, dtype=bool)
         unresolved = np.zeros(values.shape, dtype=bool)
         if conformal:
-            floored = np.isin(flat, solver.area_floored_faces).reshape(values.shape)
+            floored = np.isin(flat, grid.conformal.area_floored_faces).reshape(
+                values.shape
+            )
             _, is_conductor = region_type_flags(grid)
             conductor = is_conductor[plane(grid.conformal.region_ids["primal"])]
             corners = np.stack(
@@ -303,7 +303,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
         floored = np.zeros(pec.shape, dtype=bool)
         if conformal:
             N = solver.N
-            removed = solver.eliminated_edges
+            removed = grid.conformal.eliminated_edges
             removed = removed[removed // N == axis] % N
             edge = np.column_stack(
                 np.unravel_index(removed, (solver.Nx, solver.Ny, solver.Nz), order="F")

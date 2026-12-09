@@ -9,10 +9,25 @@ the node classification and the cut data of the selected engine.
 """
 
 import numpy as np
+from scipy.constants import epsilon_0 as eps_0
+from scipy.constants import mu_0
 
-from .intersections import solid_ids, split_faces, warn_diagnostics
+from .intersections import (
+    region_type_flags,
+    solid_ids,
+    split_faces,
+    warn_diagnostics,
+)
+from .materials import conformal_materials, region_material_table
+from .metrics import conductor_cuts, cut_metrics, thin_sheet_fill
 from .raytracing import trace_intersections
-from .stabilization import stabilization_settings
+from .stabilization import (
+    area_floor,
+    eliminate_small_edges,
+    select_small_edges,
+    stabilization_settings,
+    timestep_factor,
+)
 
 # Engines computing the STL intersections: each takes the grid (with its
 # node classification, ``grid.conformal.region_ids``) and returns its edge
@@ -60,6 +75,16 @@ class ConformalGeometry:
         earlier ones.
     edge_fractions, edge_intersections, face_fractions, diagnostics : dict
         The cut data per grid type (see ``intersections.py``).
+    filled_edges, filled_regions : ndarray or None
+        Flat primal edges of the cells filled at conducting sheets thinner
+        than a cell, and the solid filling each (``metrics.thin_sheet_fill``).
+    area_floored_faces, small_cut_edges, eliminated_edges : ndarray or None
+        Flat primal faces raised to the area floor, conductor-cut edges
+        below ``min_edge_fraction`` and those of them eliminated from the
+        field update.
+
+    The last five are set when a solver applies the STL materials
+    (``cut_primal_metrics``, ``assign_materials``), otherwise None.
     """
 
     def __init__(self, options=None, bg_material=None):
@@ -90,6 +115,8 @@ class ConformalGeometry:
         self.edge_intersections = {}
         self.face_fractions = {}
         self.diagnostics = {}
+        self.filled_edges = self.filled_regions = None
+        self.area_floored_faces = self.small_cut_edges = self.eliminated_edges = None
 
     @property
     def options(self):
@@ -129,6 +156,82 @@ class ConformalGeometry:
             for grid_type, edges in self.edge_intersections.items()
         }
         warn_diagnostics(self.diagnostics)
+
+    def cut_primal_metrics(self, grid, L, iA):
+        """
+        Cut the primal edge lengths and face areas at the conductor walls.
+
+        Only the primal metrics change, as in Dey-Mittra-type schemes. Cells
+        around conducting sheets thinner than a cell are filled instead of
+        cut (``metrics.thin_sheet_fill``; their materials are set in
+        ``assign_materials``): the cut faces of PEC-filled cells would
+        otherwise still lower the stable time step. The remaining cut faces
+        are raised to the area floor; their edges below
+        ``min_edge_fraction`` are kept for elimination.
+
+        Parameters
+        ----------
+        grid : GridFIT3D
+            The grid of this conformal geometry.
+        L, iA : Field
+            Uncut primal edge lengths and inverse face areas.
+
+        Returns
+        -------
+        L, iA : Field
+            The cut metrics.
+        dt_factor : float
+            Stable time-step reduction ``sqrt(a_min)`` of the cut faces
+            (``stabilization.timestep_factor``), minimum over MPI ranks.
+        """
+        edge, edge_fraction, face, face_fraction, _ = conductor_cuts(grid)
+        self.filled_edges, self.filled_regions, filled_faces = thin_sheet_fill(grid)
+        pec = region_type_flags(grid)[1][self.filled_regions]
+        keep = ~np.isin(edge, self.filled_edges[pec])
+        edge, edge_fraction = edge[keep], edge_fraction[keep]
+        keep = ~np.isin(face, filled_faces)
+        face, face_fraction = face[keep], face_fraction[keep]
+        face_fraction, floored = area_floor(face_fraction, self.area_floor)
+        self.area_floored_faces = face[floored]
+        self.small_cut_edges = select_small_edges(
+            edge, edge_fraction, self.min_edge_fraction
+        )
+        L, iA = cut_metrics(grid, L, iA, edge, edge_fraction, face, face_fraction)
+        dt_factor = timestep_factor(face_fraction, grid.comm if grid.use_mpi else None)
+        return L, iA, dt_factor
+
+    def assign_materials(self, grid, ieps, imu, sigma, bg_material):
+        """
+        Set the material fields from the cut volumes
+        (``materials.conformal_materials``), fill the thin-sheet cells with
+        their sheet material and eliminate the small cut edges. Call after
+        ``cut_primal_metrics``.
+
+        Parameters
+        ----------
+        grid : GridFIT3D
+            The grid of this conformal geometry.
+        ieps, imu, sigma : Field
+            Inverse permittivity, inverse permeability and conductivity,
+            overwritten in place.
+        bg_material : sequence of float
+            Background [eps_r, mu_r, sigma] of the solver.
+        """
+        region_values = region_material_table(grid, *bg_material)
+        materials = conformal_materials(grid, region_values)
+        for d in ("x", "y", "z"):
+            setattr(ieps, f"field_{d}", 1.0 / (materials["eps_r"][d] * eps_0))
+            setattr(imu, f"field_{d}", 1.0 / (materials["mu_r"][d] * mu_0))
+            setattr(sigma, f"field_{d}", materials["sigma"][d])
+
+        # PEC (eps_r = inf) eliminates the filled edges.
+        eps_r = region_values["eps_r"][self.filled_regions]
+        ieps.array[self.filled_edges] = 1.0 / (eps_r * eps_0)
+        normal = np.isfinite(eps_r)
+        sigma.array[self.filled_edges[normal]] = region_values["sigma"][
+            self.filled_regions[normal]
+        ]
+        self.eliminated_edges = eliminate_small_edges(ieps, self.small_cut_edges)
 
     def save_to_h5(self, group):
         """Write the options and the node masks to an HDF5 group."""

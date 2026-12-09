@@ -14,15 +14,6 @@ from scipy.sparse import csc_matrix as sparse_mat
 from scipy.sparse import diags, hstack, vstack
 
 from .boundaries import BCsMixin
-from .conformal.intersections import region_type_flags
-from .conformal.materials import conformal_materials, region_material_table
-from .conformal.metrics import conductor_cuts, cut_metrics, thin_sheet_fill
-from .conformal.stabilization import (
-    area_floor,
-    eliminate_small_edges,
-    select_small_edges,
-    timestep_factor,
-)
 from .field import Field
 from .logger import Logger
 from .materials import material_values
@@ -261,7 +252,6 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         # dual metrics tL and itA keep their full grid values: cutting them
         # as well removes the conductor volume twice, which lowers the
         # stable time step and the accuracy.
-        self.area_floored_faces = None
         self.dt_factor = 1.0  # sqrt(a_min) of the PEC cut faces
 
         # The cut-cell data exists once the grid has traced its STL solids.
@@ -270,34 +260,9 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             and "primal" in self.grid.conformal.edge_fractions
         )
         if use_stl and conformal:
-            # From here on, self.L and self.iA are the cut primal metrics.
-            edge, edge_fraction, face, face_fraction, _ = conductor_cuts(self.grid)
-            # Cells around conducting sheets thinner than a cell are filled
-            # (materials set in _apply_stl_materials_conformal); the cut
-            # faces of PEC-filled cells would otherwise still lower the
-            # stable time step.
-            self.filled_edges, self.filled_regions, filled_faces = thin_sheet_fill(
-                self.grid
+            self.L, self.iA, self.dt_factor = self.grid.conformal.cut_primal_metrics(
+                self.grid, self.L, self.iA
             )
-            pec = region_type_flags(self.grid)[1][self.filled_regions]
-            keep = ~np.isin(edge, self.filled_edges[pec])
-            edge, edge_fraction = edge[keep], edge_fraction[keep]
-            keep = ~np.isin(face, filled_faces)
-            face, face_fraction = face[keep], face_fraction[keep]
-            face_fraction, floored = area_floor(
-                face_fraction, self.grid.conformal.area_floor
-            )
-            self.L, self.iA = cut_metrics(
-                self.grid, self.L, self.iA, edge, edge_fraction, face, face_fraction
-            )
-            self.area_floored_faces = face[floored]
-            self.dt_factor = timestep_factor(
-                face_fraction, self.grid.comm if self.grid.use_mpi else None
-            )
-            self._small_cut_edges = select_small_edges(
-                edge, edge_fraction, self.grid.conformal.min_edge_fraction
-            )
-            self.n_area_floored = len(self.area_floored_faces)
 
         self.update_logger(["grid", "background"])
 
@@ -819,8 +784,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
     def _apply_stl_materials_conformal(self):
         """
         Assign STL materials from the conformal geometry
-        (``conformal.materials.conformal_materials``), then remove nearly covered
-        conductor-cut edges of the area floor.
+        (``ConformalGeometry.assign_materials``).
         """
         self.stl_solids = self.grid.stl_solids
         self.stl_materials = self.grid.stl_materials
@@ -849,40 +813,18 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                         f"the maximal stable timestep."
                     )
 
-        self.region_material_properties = region_material_table(
-            self.grid, self.eps_bg / eps_0, self.mu_bg / mu_0, self.sigma_bg
+        conformal.assign_materials(
+            self.grid,
+            self.ieps,
+            self.imu,
+            self.sigma,
+            (self.eps_bg / eps_0, self.mu_bg / mu_0, self.sigma_bg),
         )
-        materials = conformal_materials(self.grid, self.region_material_properties)
-        for direction in ("x", "y", "z"):
-            setattr(
-                self.ieps,
-                f"field_{direction}",
-                1.0 / (materials["eps_r"][direction] * eps_0),
-            )
-            setattr(
-                self.imu,
-                f"field_{direction}",
-                1.0 / (materials["mu_r"][direction] * mu_0),
-            )
-            setattr(self.sigma, f"field_{direction}", materials["sigma"][direction])
-
-        # Edges of the cells filled at thin conducting sheets
-        # (conformal.metrics.thin_sheet_fill) take the sheet material; PEC
-        # (eps_r = inf) eliminates them.
-        eps_r = self.region_material_properties["eps_r"][self.filled_regions]
-        self.ieps.array[self.filled_edges] = 1.0 / (eps_r * eps_0)
-        normal = np.isfinite(eps_r)
-        self.sigma.array[self.filled_edges[normal]] = self.region_material_properties[
-            "sigma"
-        ][self.filled_regions[normal]]
-        if self.verbose and len(self.filled_edges):
+        if self.verbose and len(conformal.filled_edges):
             print(
-                f"    * {len(self.filled_edges)} edges filled at conducting "
+                f"    * {len(conformal.filled_edges)} edges filled at conducting "
                 "sheets thinner than a cell."
             )
-
-        self.eliminated_edges = eliminate_small_edges(self.ieps, self._small_cut_edges)
-        self.n_edges_eliminated = len(self.eliminated_edges)
 
     def _apply_stl_materials_staircase(self):
         """Assign material coefficients from primal and dual staggered masks.

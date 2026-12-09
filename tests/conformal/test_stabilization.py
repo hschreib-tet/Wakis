@@ -61,7 +61,7 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     above. The default time step, cfln * sqrt(a_min) * dt_CFL with a_min the
     smallest cut face fraction (the floor), is stable in both cases. The
     edges eliminated with the floor are exactly the conductor-cut edges whose
-    part in the cavity is shorter than conformal_min_edge_fraction (default:
+    part in the cavity is shorter than the min_edge_fraction option (default:
     the floor, 0.1), and their electric DOFs are removed (ieps = 0)."""
     stl_file = tmp_path / "cav.stl"
     exact = pec_solver(
@@ -72,7 +72,7 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     result = stable_timestep(floored, verbose=False)
     assert result_exact["dt_max"] < 0.5 * result_exact["dt_cfl"] < result["dt_max"]
     assert result_exact["stable"] and result["stable"]
-    assert floored.n_area_floored > 0
+    assert len(floored.grid.conformal.area_floored_faces) > 0
     assert floored.dt == pytest.approx(0.5 * np.sqrt(0.1) * result["dt_cfl"])
 
     # Open share of every primal edge: its cut length over its full length
@@ -89,7 +89,7 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     cut = (share > 0) & (share < 1)
     small = np.flatnonzero(cut & (share < grid.conformal.min_edge_fraction))
     assert len(small) > 0
-    np.testing.assert_array_equal(np.sort(floored.eliminated_edges), small)
+    np.testing.assert_array_equal(np.sort(grid.conformal.eliminated_edges), small)
     assert np.all(floored.ieps.toarray()[small] == 0)
 
 
