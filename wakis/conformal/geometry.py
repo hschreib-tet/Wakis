@@ -12,6 +12,7 @@ import numpy as np
 from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
+from ..materials import material_values
 from .intersections import (
     node_coordinates,
     region_type_flags,
@@ -153,6 +154,19 @@ class ConformalGeometry:
             self.region_material_types,
         ) = solid_ids(stl_keys, stl_materials, bg_material)
 
+    def check_background(self, bg):
+        """
+        Raise if the solver background ``bg`` (as given to ``SolverFIT3D``) is
+        not of the type (PEC or normal) the cuts were traced with.
+        """
+        traced = self.region_material_types[0]
+        if (traced == "pec") != bool(np.isinf(material_values(bg)[0])):
+            raise ValueError(
+                f"The conformal grid traced its cuts with a {traced!r} "
+                f"background, but SolverFIT3D got bg={bg!r}. Set the "
+                "background on the grid: GridFIT3D(bg_material=...)."
+            )
+
     def add_node_masks(self, key, mask):
         """
         Store the node masks of STL solid ``key`` from its mask on the
@@ -195,7 +209,9 @@ class ConformalGeometry:
         """
         Cut the primal edge lengths and face areas at the conductor walls.
 
-        Only the primal metrics change, as in Dey-Mittra-type schemes. Cells
+        Only the primal metrics change, as in Dey-Mittra-type schemes: cutting
+        the dual metrics as well removes the conductor volume twice, which
+        lowers the stable time step and the accuracy. Cells
         around conducting sheets thinner than a cell are filled instead of
         cut (``metrics.thin_sheet_fill``; their materials are set in
         ``assign_materials``): the cut faces of PEC-filled cells would

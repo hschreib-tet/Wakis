@@ -13,11 +13,7 @@ from scipy.optimize import least_squares
 from .conformal import ConformalGeometry
 from .field import Field
 from .logger import Logger
-from .materials import (
-    material_colors,
-    material_lib,
-    material_values,
-)
+from .materials import material_colors, material_lib, material_values
 from .plotting import PlotMixinGrid as PlotMixin
 
 try:
@@ -137,13 +133,9 @@ class GridFIT3D(PlotMixin):
             primal_masks and dual_masks. Signed distance includes points on
             the surface and assumes closed, outward-oriented STL solids.
         geometry_mode : str, optional
-            Geometry representation of the STL solids.
-            ``"staircase"`` assigns one material per mesh cell, so curved
-            surfaces are approximated by cell faces.
-            ``"conformal"`` intersects the STL surfaces with the grid edges
-            and faces and uses the cut edge lengths, face areas and
-            effective materials (conformal FIT).
-            Default is ``"staircase"``.
+            ``"staircase"`` (default, one material per mesh cell) or
+            ``"conformal"`` (cut edge lengths, face areas and effective
+            materials from the exact STL intersections, conformal FIT).
         load_from_h5 : str, optional
             Load grid from an h5 file previously saved with `save_to_h5`.
         verbose : int or bool, default 1

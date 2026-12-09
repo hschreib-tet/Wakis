@@ -228,15 +228,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                     f"{grid.bg_material!r}) and to SolverFIT3D (bg={bg!r}) with "
                     "different values; set it on the grid only."
                 )
-            # The conformal cuts were traced with the grid's background type.
             if grid.conformal is not None:
-                grid_type = grid.conformal.region_material_types[0]
-                if (grid_type == "pec") != bool(np.isinf(material_values(bg)[0])):
-                    raise ValueError(
-                        f"The conformal grid traced its cuts with a {grid_type!r} "
-                        f"background, but SolverFIT3D got bg={bg!r}. Set the "
-                        "background on the grid: GridFIT3D(bg_material=...)."
-                    )
+                grid.conformal.check_background(bg)
 
         self.Nx = self.grid.Nx
         self.Ny = self.grid.Ny
@@ -247,19 +240,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         self.x, self.y, self.z = self.grid.x, self.grid.y, self.grid.z
         self.tx, self.ty, self.tz = self.grid.tx, self.grid.ty, self.grid.tz
 
-        # Conformal PEC cuts modify only the primal metrics (edge
-        # lengths L and face areas A), as in Dey-Mittra-type schemes. The
-        # dual metrics tL and itA keep their full grid values: cutting them
-        # as well removes the conductor volume twice, which lowers the
-        # stable time step and the accuracy.
         self.dt_factor = 1.0  # sqrt(a_min) of the PEC cut faces
-
-        # The cut-cell data exists once the grid has traced its STL solids.
-        conformal = (
-            self.grid.conformal is not None
-            and "primal" in self.grid.conformal.edge_fractions
-        )
-        if use_stl and conformal:
+        if self.use_stl and self.grid.conformal is not None:
             self.L, self.iA, self.dt_factor = self.grid.conformal.cut_primal_metrics(
                 self.grid, self.L, self.iA
             )
@@ -464,19 +446,15 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             print("Calculating maximal stable timestep...")
         self.cfln = cfln
         if dt is None:
-            # PEC cut faces lower the CFL limit by at most sqrt(a_min).
-            self.dt = (
-                cfln
-                * self.dt_factor
-                / (
-                    c_light
-                    * np.sqrt(
-                        1 / np.min(self.dx) ** 2
-                        + 1 / np.min(self.dy) ** 2
-                        + 1 / np.min(self.dz) ** 2
-                    )
+            self.dt = cfln / (
+                c_light
+                * np.sqrt(
+                    1 / np.min(self.dx) ** 2
+                    + 1 / np.min(self.dy) ** 2
+                    + 1 / np.min(self.dz) ** 2
                 )
             )
+            self.dt *= self.dt_factor  # PEC cut faces: sqrt(a_min)
         else:
             self.dt = dt
         self.dt = self.dtype(self.dt)
@@ -497,11 +475,6 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
 
         if self.verbose > 1:
             print(f"    * Simulation timestep: dt={self.dt:.3e} s")
-            if self.dt_factor < 1.0:
-                print(
-                    f"    * Reduced by sqrt(a_min) = {self.dt_factor:.3f} for the "
-                    "smallest PEC cut face"
-                )
         if self.verbose > 1 and wake is not None:
             wakelength = 1.0 if self.wake.wakelength is None else self.wake.wakelength
             tmax = (
