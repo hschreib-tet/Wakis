@@ -74,7 +74,7 @@ class GridFIT3D(PlotMixin):
         stl_tol=1e-3,
         geometry_mode="staircase",
         bg_material=None,
-        conformal_stabilization=None,
+        conformal_stabilization="area_floor",
         conformal_stabilization_fraction=None,
         conformal_min_edge_fraction=None,
         conformal_method="raytracing",

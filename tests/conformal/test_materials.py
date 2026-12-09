@@ -141,7 +141,8 @@ def test_lossy_interface_on_node_plane(tmp_path):
 @pytest.mark.parametrize("rod_type", ["pec", "normal"])
 def test_wall_conductivity(pillbox_stls, rod_type):
     """A rod in the pillbox. As a PEC wall, its DOFs are eliminated: the
-    conductivity update stays off and the time step keeps its CFL value. As
+    conductivity update stays off and the time step keeps its CFL value
+    (times the cut-face factor sqrt(a_min)), not the relaxation time. As
     a normal lossy material (sigma > 0) it switches the update on."""
     rod = "pec" if rod_type == "pec" else [1.0, 1.0, 1e3]
     grid = GridFIT3D(
@@ -165,7 +166,7 @@ def test_wall_conductivity(pillbox_stls, rod_type):
     assert solver.use_conductivity == (rod_type == "normal")
     if rod_type == "pec":
         h = np.array([np.min(solver.dx), np.min(solver.dy), np.min(solver.dz)])
-        cfl = solver.cfln / (c * np.sqrt(np.sum(1 / h**2)))
+        cfl = solver.cfln * solver.dt_factor / (c * np.sqrt(np.sum(1 / h**2)))
         assert solver.dt == pytest.approx(cfl, rel=1e-6)
 
 

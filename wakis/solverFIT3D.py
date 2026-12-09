@@ -21,6 +21,7 @@ from .conformal.stabilization import (
     area_floor,
     eliminate_small_edges,
     select_small_edges,
+    timestep_factor,
 )
 from .field import Field
 from .logger import Logger
@@ -89,8 +90,14 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             Wakefield object with beam parameters used for wake computations.
         cfln : float, optional
             CFL number used to compute a stable timestep when ``dt`` is None.
+            On a conformal grid with PEC cuts the timestep is further
+            multiplied by sqrt(a_min), with a_min the smallest area fraction
+            of the cut faces (at least the area floor), which keeps it
+            stable (see ``conformal.stabilization.timestep_factor``).
         dt : float, optional
-            Explicit timestep. If provided, it overrides the CFL-based value.
+            Explicit timestep. If provided, it overrides the CFL-based value;
+            ``conformal.stabilization.stable_timestep(solver)`` gives the exact
+            stability limit.
         bc_low, bc_high : list of str, optional
             Boundary conditions for low/high faces in (x, y, z) order.
         use_stl : bool, optional
@@ -169,6 +176,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             Dual cell widths along each axis, including boundary half-cells.
         dt : float
             Time-step used for time integration.
+        dt_factor : float
+            sqrt(a_min) applied to the CFL timestep, 1 without PEC cuts.
         cfln : float
             CFL number used when computing dt from grid spacing.
         """
@@ -260,6 +269,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         # as well removes the conductor volume twice, which lowers the
         # stable time step and the accuracy.
         self.area_floored_faces = None
+        self.dt_factor = 1.0  # sqrt(a_min) of the PEC cut faces
 
         # The cut-cell data exists once the grid has traced its STL solids.
         conformal = (
@@ -288,6 +298,9 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                 self.grid, self.L, self.iA, edge, edge_fraction, face, face_fraction
             )
             self.area_floored_faces = face[floored]
+            self.dt_factor = timestep_factor(
+                face_fraction, self.grid.comm if self.grid.use_mpi else None
+            )
             self._small_cut_edges = select_small_edges(
                 edge, edge_fraction, self.conformal_min_edge_fraction
             )
@@ -493,12 +506,17 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             print("Calculating maximal stable timestep...")
         self.cfln = cfln
         if dt is None:
-            self.dt = cfln / (
-                c_light
-                * np.sqrt(
-                    1 / np.min(self.dx) ** 2
-                    + 1 / np.min(self.dy) ** 2
-                    + 1 / np.min(self.dz) ** 2
+            # PEC cut faces lower the CFL limit by at most sqrt(a_min).
+            self.dt = (
+                cfln
+                * self.dt_factor
+                / (
+                    c_light
+                    * np.sqrt(
+                        1 / np.min(self.dx) ** 2
+                        + 1 / np.min(self.dy) ** 2
+                        + 1 / np.min(self.dz) ** 2
+                    )
                 )
             )
         else:
@@ -521,6 +539,11 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
 
         if self.verbose > 1:
             print(f"    * Simulation timestep: dt={self.dt:.3e} s")
+            if self.dt_factor < 1.0:
+                print(
+                    f"    * Reduced by sqrt(a_min) = {self.dt_factor:.3f} for the "
+                    "smallest PEC cut face"
+                )
         if self.verbose > 1 and wake is not None:
             wakelength = 1.0 if self.wake.wakelength is None else self.wake.wakelength
             tmax = (
@@ -790,138 +813,6 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         self.tDsiDmuiDaC = self.iDa * self.iDmu * self.C * self.Ds
         self.itDaiDepsDstC = self.iDeps * self.itDa * self.C.transpose() * self.tDs
         self.step_0 = False
-
-    def compute_stable_timestep(self, n_report=10, tol=1e-6, verbose=True):
-        """
-        Compute the exact maximal stable time step of the leapfrog update.
-
-        The explicit FIT update
-
-            H^{n+1/2} = H^{n-1/2} - dt * iDa iDmu C Ds e^n
-            e^{n+1}   = e^n + dt * iDeps itDa C^T tDs H^{n+1/2}
-
-        is stable if dt < 2 / omega_max, where omega_max^2 is the largest
-        eigenvalue of Meps^-1 C^T Mnu C with the diagonal matrices
-
-            Meps^-1 = Ds iDeps itDa,     Mnu = tDs iDmu iDa.
-
-        The eigenvalue is computed from the symmetric form
-        S = Meps^-1/2 C^T Mnu C Meps^-1/2, using the operators of the
-        current solver (including boundary conditions, conformal metrics
-        and materials). Losses (sigma) and CPML terms are not included.
-
-        Parameters
-        ----------
-        n_report : int, optional
-            Number of electric and magnetic DOFs reported in which the
-            limiting (fastest) mode is concentrated.
-        tol : float, optional
-            Relative tolerance of the eigenvalue solver.
-        verbose : bool, optional
-            Print a short summary.
-
-        Returns
-        -------
-        dict
-            ``dt_max``, ``omega_max``, ``dt`` (current solver time step),
-            ``dt_ratio`` (dt / dt_max, must be < 1), ``dt_cfl`` (standard
-            CFL limit of the uncut grid), ``stable`` and the lists
-            ``top_E`` / ``top_H`` with (component, (i, j, k), energy share).
-
-        Raises
-        ------
-        NotImplementedError
-            With MPI: each rank holds only its slab of the operators. The
-            limit is a property of the mesh, not of the domain decomposition,
-            so compute it with a serial solver on the same grid.
-        RuntimeError
-            After time stepping, which releases the operators to save memory.
-        """
-        from scipy.sparse.linalg import eigsh
-
-        if self.use_mpi:
-            raise NotImplementedError(
-                "compute_stable_timestep needs the operators of the whole domain; "
-                "compute it with a serial solver (use_mpi=False) on the same grid."
-            )
-        if not hasattr(self, "C"):
-            raise RuntimeError(
-                "compute_stable_timestep must be called before time stepping: the "
-                "operators are released after the first step to save memory."
-            )
-
-        def _diag(matrix):
-            values = matrix.diagonal()
-            if hasattr(values, "get"):  # cupy array
-                values = values.get()
-            return np.asarray(values, dtype=float)
-
-        inv_meps = _diag(self.Ds) * _diag(self.iDeps) * _diag(self.itDa)
-        m_nu = _diag(self.tDs) * _diag(self.iDmu) * _diag(self.iDa)
-
-        if np.any(~np.isfinite(inv_meps)) or np.any(~np.isfinite(m_nu)):
-            raise RuntimeError("Non-finite metric/material entries.")
-
-        C = self.C.tocsr().astype(float)
-        sqrt_inv_meps = np.sqrt(np.clip(inv_meps, 0.0, None))
-
-        D = diags(sqrt_inv_meps)
-        S = (D @ C.transpose() @ diags(m_nu) @ C @ D).tocsr()
-
-        eigenvalues, vectors = eigsh(S, k=1, which="LA", tol=tol)
-        lambda_max = float(eigenvalues[0])
-        u = vectors[:, 0]
-
-        omega_max = np.sqrt(lambda_max)
-        dt_max = 2.0 / omega_max
-
-        dt_cfl = 1.0 / (
-            c_light
-            * np.sqrt(
-                1 / np.min(self.grid.dx) ** 2
-                + 1 / np.min(self.grid.dy) ** 2
-                + 1 / np.min(self.grid.dz) ** 2
-            )
-        )
-
-        # Energy shares of the limiting mode on electric and magnetic DOFs.
-        share_E = u**2
-        h = np.sqrt(m_nu) * (C @ (sqrt_inv_meps * u))
-        share_H = h**2 / max(lambda_max, np.finfo(float).tiny)
-
-        def _locate(flat):
-            component, rest = divmod(int(flat), self.N)
-            i = rest % self.Nx
-            j = (rest // self.Nx) % self.Ny
-            k = rest // (self.Nx * self.Ny)
-            return "xyz"[component], (i, j, k)
-
-        def _top(shares):
-            order = np.argsort(shares)[::-1][:n_report]
-            return [(*_locate(r), float(shares[r])) for r in order]
-
-        dt = float(self.dt)
-
-        result = {
-            "dt_max": dt_max,
-            "omega_max": omega_max,
-            "dt": dt,
-            "dt_ratio": dt / dt_max,
-            "dt_cfl": dt_cfl,
-            "stable": dt < dt_max,
-            "top_E": _top(share_E),
-            "top_H": _top(share_H),
-        }
-
-        if verbose:
-            print(
-                f"Stable time step: dt_max = {dt_max:.4e} s "
-                f"({dt_max / dt_cfl:.3f} x uncut CFL limit), "
-                f"solver dt = {dt:.4e} s, dt/dt_max = {dt / dt_max:.3f} "
-                f"-> {'stable' if dt < dt_max else 'UNSTABLE'}"
-            )
-
-        return result
 
     def _apply_stl_materials(self):
         """Assign STL materials using the selected geometry representation."""

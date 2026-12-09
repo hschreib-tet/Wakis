@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from wakis import GridFIT3D, SolverFIT3D
+from wakis.conformal.stabilization import stable_timestep
 
 from .helpers import (
     pec_solver,
@@ -34,7 +35,7 @@ def _field_growth(solver, dt, n_steps=3000):
 
 
 def test_stable_timestep(tmp_path):
-    """compute_stable_timestep() gives the exact leapfrog limit.
+    """stable_timestep() gives the exact leapfrog limit.
 
     On an uncut uniform grid it equals the analytic CFL limit. On a grid with
     conductor cut cells, time stepping stays bounded 2 % below dt_max and
@@ -42,31 +43,35 @@ def test_stable_timestep(tmp_path):
     it raises instead of failing on a missing attribute.
     """
     uncut = SolverFIT3D(GridFIT3D(0, 1, 0, 2, 0, 3, 9, 11, 13, verbose=0), verbose=0)
-    result = uncut.compute_stable_timestep(verbose=False)
+    result = stable_timestep(uncut, verbose=False)
     assert result["dt_max"] == pytest.approx(result["dt_cfl"], rel=1e-6)
 
     solver = pec_solver(slanted_box_grid(tmp_path / "cav.stl"))
-    dt_max = solver.compute_stable_timestep(verbose=False)["dt_max"]
+    dt_max = stable_timestep(solver, verbose=False)["dt_max"]
     assert _field_growth(solver, 0.98 * dt_max) < 10.0
     growth = _field_growth(solver, 1.02 * dt_max)
     assert not np.isfinite(growth) or growth > 1e3
     with pytest.raises(RuntimeError, match="before time stepping"):
-        solver.compute_stable_timestep(verbose=False)
+        stable_timestep(solver, verbose=False)
 
 
 def test_area_floor_stabilizes_cut_cells(tmp_path):
-    """Tiny cut faces make the exact cut-cell update unstable at the default
-    cfln = 0.5; raising them to the area floor restores stability. The
-    edges eliminated with it are exactly the conductor-cut edges whose part
-    in the cavity is shorter than conformal_min_edge_fraction (default: the
-    floor, 0.1), and their electric DOFs are removed (ieps = 0)."""
+    """Tiny cut faces lower the exact stability limit below the default
+    cfln = 0.5 of the uncut grid; raising them to the area floor lifts it
+    above. The default time step, cfln * sqrt(a_min) * dt_CFL with a_min the
+    smallest cut face fraction (the floor), is stable in both cases. The
+    edges eliminated with the floor are exactly the conductor-cut edges whose
+    part in the cavity is shorter than conformal_min_edge_fraction (default:
+    the floor, 0.1), and their electric DOFs are removed (ieps = 0)."""
     stl_file = tmp_path / "cav.stl"
-    exact = pec_solver(slanted_box_grid(stl_file))
-    floored = pec_solver(
-        slanted_box_grid(stl_file, conformal_stabilization="area_floor")
-    )
-    assert not exact.compute_stable_timestep(verbose=False)["stable"]
-    assert floored.compute_stable_timestep(verbose=False)["stable"]
+    exact = pec_solver(slanted_box_grid(stl_file, conformal_stabilization=None))
+    floored = pec_solver(slanted_box_grid(stl_file))  # area floor by default
+    result_exact = stable_timestep(exact, verbose=False)
+    result = stable_timestep(floored, verbose=False)
+    assert result_exact["dt_max"] < 0.5 * result_exact["dt_cfl"] < result["dt_max"]
+    assert result_exact["stable"] and result["stable"]
+    assert floored.n_area_floored > 0
+    assert floored.dt == pytest.approx(0.5 * np.sqrt(0.1) * result["dt_cfl"])
 
     # Open share of every primal edge: its cut length over its full length
     # (zero for the ghost edge after the last node of each axis).
@@ -92,10 +97,11 @@ def test_stabilization_options():
     def unit_grid(**kwargs):
         return GridFIT3D(0, 1, 0, 1, 0, 1, 3, 3, 3, verbose=0, **kwargs)
 
-    grid = unit_grid(conformal_stabilization="area_floor")
+    grid = unit_grid()  # area floor by default
+    assert grid.conformal_stabilization == "area_floor"
     assert grid.conformal_area_floor == pytest.approx(0.1)
     assert grid.conformal_min_edge_fraction == pytest.approx(0.1)
-    assert unit_grid().conformal_stabilization == "none"
+    assert unit_grid(conformal_stabilization=None).conformal_stabilization == "none"
 
     # Conformal settings are logged for reproducibility, staircase logs unchanged.
     conformal = unit_grid(
