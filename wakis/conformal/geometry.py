@@ -12,7 +12,6 @@ import numpy as np
 from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
-from ..materials import material_values
 from .intersections import (
     node_coordinates,
     region_type_flags,
@@ -153,19 +152,6 @@ class ConformalGeometry:
             self.region_key_to_id,
             self.region_material_types,
         ) = solid_ids(stl_keys, stl_materials, bg_material)
-
-    def check_background(self, bg):
-        """
-        Raise if the solver background ``bg`` (as given to ``SolverFIT3D``) is
-        not of the type (PEC or normal) the cuts were traced with.
-        """
-        traced = self.region_material_types[0]
-        if (traced == "pec") != bool(np.isinf(material_values(bg)[0])):
-            raise ValueError(
-                f"The conformal grid traced its cuts with a {traced!r} "
-                f"background, but SolverFIT3D got bg={bg!r}. Set the "
-                "background on the grid: GridFIT3D(bg_material=...)."
-            )
 
     def add_node_masks(self, key, mask):
         """

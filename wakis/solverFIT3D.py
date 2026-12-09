@@ -131,9 +131,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             Background material [eps_r, mu_r, sigma] or a material key from
             the library. None (default) takes the background of the grid
             (``GridFIT3D(bg_material=...)``), vacuum if the grid has none. If
-            both are given they must agree, and on a conformal grid ``bg``
-            must match the background type its cuts were traced with. A
-            sigma > 0 enables conductivity handling.
+            both are given they must agree (conformal grids always have one).
+            A sigma > 0 enables conductivity handling.
         verbose : int or bool, default 1
             Verbosity level for terminal output. Use `verbose=2` for more detail.
 
@@ -228,8 +227,6 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                     f"{grid.bg_material!r}) and to SolverFIT3D (bg={bg!r}) with "
                     "different values; set it on the grid only."
                 )
-            if grid.conformal is not None:
-                grid.conformal.check_background(bg)
 
         self.Nx = self.grid.Nx
         self.Ny = self.grid.Ny

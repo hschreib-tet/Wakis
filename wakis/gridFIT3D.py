@@ -144,8 +144,9 @@ class GridFIT3D(PlotMixin):
             Background material around the STL solids: a key of the material
             library or [eps_r, mu_r, sigma]. ``SolverFIT3D`` takes it from the
             grid. Default None (vacuum in the solver, unless its ``bg`` is
-            given). As for the solids, eps_r = inf makes the background a
-            PEC wall in conformal mode.
+            given); vacuum in conformal mode, where the cuts depend on it. As
+            for the solids, eps_r = inf makes the background a PEC wall in
+            conformal mode.
         conformal_options : dict, optional
             Conformal mode only: intersection method (``"method"``),
             tolerance (``"tol"``) and small-cut-cell stabilization
@@ -224,6 +225,8 @@ class GridFIT3D(PlotMixin):
         if self.geometry_mode == "conformal" and subpixel_smoothing:
             raise ValueError("Subpixel smoothing requires staircase geometry.")
 
+        if bg_material is None and self.geometry_mode == "conformal":
+            bg_material = "vacuum"  # the cuts depend on the background
         self.bg_material = None if bg_material is None else material_values(bg_material)
 
         if self.geometry_mode != "conformal" and conformal_options is not None:
