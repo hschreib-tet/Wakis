@@ -97,15 +97,21 @@ def _trace_grid_line(
         alpha = (coordinate - start) / (
             axis_coordinates[np.maximum(edge, 0) + 1] - start
         )
-        inside = (edge >= 0) & (alpha >= -grid.stl_tol) & (alpha <= 1.0 + grid.stl_tol)
+        inside = (
+            (edge >= 0)
+            & (alpha >= -grid.conformal.tol)
+            & (alpha <= 1.0 + grid.conformal.tol)
+        )
 
         for n in np.nonzero(inside)[0]:
             edge_alphas = [(int(edge[n]), float(np.clip(alpha[n], 0.0, 1.0)))]
             # A hit on a grid node (within the STL tolerance) belongs to
             # both edges at that node.
-            if edge_alphas[0][1] <= grid.stl_tol and edge[n] > 0:
+            if edge_alphas[0][1] <= grid.conformal.tol and edge[n] > 0:
                 edge_alphas.append((int(edge[n]) - 1, 1.0))
-            elif edge_alphas[0][1] >= 1.0 - grid.stl_tol and edge[n] < n_edges - 1:
+            elif (
+                edge_alphas[0][1] >= 1.0 - grid.conformal.tol and edge[n] < n_edges - 1
+            ):
                 edge_alphas.append((int(edge[n]) + 1, 0.0))
             for edge_axis_index, edge_alpha in edge_alphas:
                 edge_index = list(transverse_index)
@@ -357,7 +363,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
     thin_feature, inconsistent : bool
         Diagnostics of the edge.
     """
-    crossing_groups = _group_crossings(hits, axis, grid.stl_tol)
+    crossing_groups = _group_crossings(hits, axis, grid.conformal.tol)
     if not crossing_groups:
         return None, [], False, False
 
@@ -375,9 +381,9 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
         clean = [
             group
             for group in crossing_groups
-            if grid.stl_tol
+            if grid.conformal.tol
             < np.mean([hit["alpha"] for hit in group])
-            < 1.0 - grid.stl_tol
+            < 1.0 - grid.conformal.tol
             and not {hit["surface_id"] for hit in group} <= planar
         ]
         retry = _resolve_edge_interfaces(clean, start_inside)
@@ -481,8 +487,8 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
         if grid_type == "primal"
         else conformal.dual_node_masks
     )
-    # A plane closer to a grid line than the STL tolerance contains it.
-    plane_tolerance = grid.stl_tol * min(
+    # A plane closer to a grid line than the tolerance contains it.
+    plane_tolerance = grid.conformal.tol * min(
         np.min(np.diff(c)) for c in grid._get_grid_coordinates("primal")
     )
 

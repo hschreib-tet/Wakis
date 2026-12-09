@@ -105,6 +105,7 @@ def test_stabilization_options():
     grid = unit_grid()  # area floor by default
     assert grid.conformal.options == {
         "method": "raytracing",
+        "tol": pytest.approx(1e-3),
         "stabilization": "area_floor",
         "area_floor": pytest.approx(0.1),
         "min_edge_fraction": pytest.approx(0.1),
@@ -123,6 +124,7 @@ def test_stabilization_options():
         {"area_floor": 0},
         {"min_edge_fraction": 0.5},
         {"method": "unknown"},
+        {"tol": 0.5},
         {"floor": 0.1},  # unknown key
     ):
         with pytest.raises(ValueError):

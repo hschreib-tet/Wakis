@@ -97,7 +97,7 @@ def _edge_parts(grid, region_values, axis, line_grid):
     # value, so that e.g. a 1e-7 insulating part does not zero the
     # conductivity of an otherwise lossy edge; an edge with only such parts
     # keeps all of them.
-    significant = in_normal & (fraction > grid.stl_tol)
+    significant = in_normal & (fraction > grid.conformal.tol)
     significant |= in_normal & (per_edge(significant) == 0)[row_edge]
     with np.errstate(divide="ignore", invalid="ignore"):
         series = open_share / per_edge(np.where(significant, fraction / values, 0.0))

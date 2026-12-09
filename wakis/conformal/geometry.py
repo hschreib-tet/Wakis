@@ -34,7 +34,7 @@ from .stabilization import (
 # fractions, its represented crossings and its geometry diagnostics.
 CONFORMAL_BACKENDS = {"raytracing": trace_intersections}
 
-OPTIONS = ("method", "stabilization", "area_floor", "min_edge_fraction")
+OPTIONS = ("method", "tol", "stabilization", "area_floor", "min_edge_fraction")
 
 
 class ConformalGeometry:
@@ -44,24 +44,40 @@ class ConformalGeometry:
     Parameters
     ----------
     options : dict, optional
-        ``GridFIT3D(conformal_options=...)``:
+        ``GridFIT3D(conformal_options=...)``, all keys optional:
 
-        - ``"method"``: engine computing the STL intersections, default
-          ``"raytracing"`` (exact grid-line/triangle intersections).
-        - ``"stabilization"``: ``"area_floor"`` (default) or None, the
-          treatment of small cut cells at PEC walls (see the physics guide).
+        - ``"method"``: engine computing the STL intersections.
+          ``"raytracing"`` (default) intersects the grid lines exactly with
+          the STL triangles.
+        - ``"tol"``: relative tolerance (fraction of an edge) of the
+          intersections, 0 < value < 0.5, default 1e-3. STL crossings this
+          close to a grid node are snapped to it, and crossings this close
+          to each other count as one point (e.g. a grid line through a
+          shared triangle edge), so layers thinner than it drop out.
+        - ``"stabilization"``: treatment of small cut cells at PEC walls,
+          which otherwise limit the stable time step. ``"area_floor"``
+          (default) keeps the geometry; in the time-stepping metric, primal
+          faces cut by a conductor use at least ``"area_floor"`` as area
+          fraction (a simplified form of the area limitation of Benkler et
+          al. 2006, see the physics guide), and edges with an active
+          fraction below ``"min_edge_fraction"`` are treated as inside the
+          conductor. Without the edge elimination, raised areas next to
+          nearly covered edges create spurious low-frequency modes. None
+          keeps the exact cut areas, at the cost of a time step that can
+          become very small (the solver multiplies it by sqrt(a_min), see
+          ``SolverFIT3D``).
         - ``"area_floor"``: minimum area fraction of conductor-cut faces,
           0 < value <= 1, default 0.1.
         - ``"min_edge_fraction"``: conductor-cut edges with a smaller
-          active fraction are eliminated, 0 <= value < 0.5; default the
-          area floor (at most 0.49).
+          active fraction are eliminated (E set to zero), 0 <= value < 0.5;
+          default the area floor (at most 0.49).
     bg_material : list or None
         Background material [eps_r, mu_r, sigma] of the grid; None is a
         normal material.
 
     Attributes
     ----------
-    method, stabilization, area_floor, min_edge_fraction
+    method, tol, stabilization, area_floor, min_edge_fraction
         The validated options (``stabilization`` "none" or "area_floor";
         both fractions are 0 without the floor).
     region_id_to_key, region_key_to_id, region_material_types : dict
@@ -100,6 +116,11 @@ class ConformalGeometry:
                 f"conformal_options['method'] must be one of "
                 f"{tuple(CONFORMAL_BACKENDS)}, got {self.method!r}."
             )
+        self.tol = float(options.get("tol", 1e-3))
+        if not 0.0 < self.tol < 0.5:
+            raise ValueError(
+                f"conformal_options['tol'] must be in (0, 0.5), got {self.tol}."
+            )
         self.stabilization, self.area_floor, self.min_edge_fraction = (
             stabilization_settings(
                 options.get("stabilization", "area_floor"),
@@ -131,13 +152,25 @@ class ConformalGeometry:
             self.region_material_types,
         ) = solid_ids(stl_keys, stl_materials, bg_material)
 
+    def add_node_masks(self, key, mask):
+        """
+        Store the node masks of STL solid ``key`` from its mask on the
+        interleaved node/midpoint lattice of ``GridFIT3D._mark_cells_in_stl``:
+        primal nodes at even indices; dual nodes are the cell centres (odd
+        indices) and their projections onto the domain faces.
+        """
+        self.primal_node_masks[key] = mask[::2, ::2, ::2].astype(bool)
+        dual_index = [np.r_[0, 1 : n - 1 : 2, n - 1] for n in mask.shape]
+        self.dual_node_masks[key] = mask[np.ix_(*dual_index)].astype(bool)
+
     def build(self, grid):
         """
-        Classify the nodes from the node masks, run the engine, split the
-        cut faces along its crossings and warn about the geometry
-        diagnostics. ``grid.conformal`` must be this object: the engines
-        read the classification from there.
+        Number the STL solids of ``grid``, classify the nodes from the node
+        masks, run the engine, split the cut faces along its crossings and
+        warn about the geometry diagnostics. ``grid.conformal`` must be this
+        object: the engines read the classification from there.
         """
+        self.set_regions(grid.stl_solids, grid.stl_materials, grid.bg_material)
         dtype = np.min_scalar_type(len(self.region_key_to_id))
         for grid_type, node_masks in (
             ("primal", self.primal_node_masks),
@@ -250,7 +283,6 @@ class ConformalGeometry:
         data is recomputed with ``build``.
         """
         conformal = cls({name: group.attrs[name] for name in OPTIONS}, grid.bg_material)
-        conformal.set_regions(grid.stl_solids, grid.stl_materials, grid.bg_material)
         for name, grid_type in (
             ("primal_node_masks", "primal"),
             ("dual_node_masks", "dual"),

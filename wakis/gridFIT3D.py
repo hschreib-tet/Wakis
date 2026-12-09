@@ -69,7 +69,6 @@ class GridFIT3D(PlotMixin):
         load_from_h5=None,
         verbose=1,
         *,
-        stl_tol=1e-3,
         geometry_mode="staircase",
         bg_material=None,
         conformal_options=None,
@@ -131,12 +130,6 @@ class GridFIT3D(PlotMixin):
             If dict, must contain the same keys as stl_solids.
         stl_colors : str, list, dict, or None, optional
             Color(s) for STL solids. If None, assigned automatically.
-        stl_tol : float, optional
-            Relative tolerance (fraction of an edge) of the conformal ray
-            tracing: STL crossings this close to a grid node are snapped to
-            it, and crossings this close to each other count as one point
-            (e.g. a grid line through a shared triangle edge), so layers
-            thinner than it drop out. Default is 1e-3.
         stl_method : str, optional
             "auto" (default) uses "voxelize_rectilinear" on uniform grids
             and "legacy" (signed distance) on nonuniform grids. Both sample
@@ -162,31 +155,11 @@ class GridFIT3D(PlotMixin):
             given). As for the solids, eps_r = inf makes the background a
             PEC wall in conformal mode.
         conformal_options : dict, optional
-            Conformal mode only; all keys optional:
-
-            - ``"method"``: backend computing the STL intersections.
-              ``"raytracing"`` (default) intersects the grid lines exactly
-              with the STL triangles.
-            - ``"stabilization"``: treatment of small cut cells at PEC walls,
-              which otherwise limit the stable time step. ``"area_floor"``
-              (default) keeps the geometry; in the time-stepping metric,
-              primal faces cut by a conductor use at least ``"area_floor"``
-              as area fraction (a simplified form of the area limitation of
-              Benkler et al. 2006, see the physics guide), and edges with an
-              active fraction below ``"min_edge_fraction"`` are treated as
-              inside the conductor. Without the edge elimination, raised
-              areas next to nearly covered edges create spurious
-              low-frequency modes. None keeps the exact cut areas, at the
-              cost of a time step that can become very small (the solver
-              multiplies it by sqrt(a_min), see ``SolverFIT3D``).
-            - ``"area_floor"``: minimum area fraction of conductor-cut faces,
-              0 < value <= 1. Default 0.1.
-            - ``"min_edge_fraction"``: conductor-cut edges with a smaller
-              active fraction are eliminated (E set to zero),
-              0 <= value < 0.5. Default: the area floor.
-
-            The validated settings and the cut data are kept in
-            ``grid.conformal`` (``conformal.ConformalGeometry``).
+            Conformal mode only: intersection method (``"method"``),
+            tolerance (``"tol"``) and small-cut-cell stabilization
+            (``"stabilization"``, ``"area_floor"``, ``"min_edge_fraction"``);
+            keys and defaults in ``conformal.ConformalGeometry``, which keeps
+            the validated settings and the cut data as ``grid.conformal``.
         subpixel_smoothing : bool, default False
             Oversample non-vacuum STL solids around each staggered field sample
             in staircase mode.
@@ -401,7 +374,6 @@ class GridFIT3D(PlotMixin):
         # STL import and mask generation
         if verbose:
             print("Importing STL solids...")
-        self.stl_tol = stl_tol
         self.stl_method = stl_method
         self.primal_masks = {}
         self.dual_masks = {}
@@ -568,7 +540,6 @@ class GridFIT3D(PlotMixin):
                 stl_translate=self.stl_translate,
                 stl_colors=self.stl_colors,
                 verbose=self.verbose,
-                stl_tol=self.stl_tol,
                 geometry_mode=self.geometry_mode,
                 stl_method=self.stl_method,
                 bg_material=self.bg_material,
@@ -643,12 +614,6 @@ class GridFIT3D(PlotMixin):
                 raise Exception(
                     "Attribute `stl_materials` must contain a string or a dictionary"
                 )
-
-        if self.conformal is not None:
-            self.conformal.set_regions(
-                self.stl_solids, self.stl_materials, self.bg_material
-            )
-
         # Material library lookup and conversion to [eps, mu, sigma] format
         for key in self.stl_solids.keys():
             if type(self.stl_materials[key]) is str:
@@ -839,16 +804,10 @@ class GridFIT3D(PlotMixin):
             self.dual_masks[key] = dual_mask
 
             if self.conformal is not None:
-                # The conformal node masks lie on the same lattice: primal
-                # nodes at even indices; dual points are the cell centres (odd
-                # indices) and their projections onto the domain faces.
-                conformal = self.conformal
-                conformal.primal_node_masks[key] = mask[::2, ::2, ::2].astype(bool)
-                dual_index = [np.r_[0, 1 : n - 1 : 2, n - 1] for n in mask.shape]
-                conformal.dual_node_masks[key] = mask[np.ix_(*dual_index)].astype(bool)
+                self.conformal.add_node_masks(key, mask)
             else:
                 # Conformal grids report thin features from the exact STL
-                # crossings instead (_warn_interface_diagnostics).
+                # crossings instead (conformal.intersections.warn_diagnostics).
                 self._check_thin_features(key, mask)
 
             solid_mask = primal_mask.array
@@ -1241,31 +1200,13 @@ class GridFIT3D(PlotMixin):
             hf.create_dataset("y", data=np.array(self.y))
             hf.create_dataset("z", data=np.array(self.z))
 
-            # Geometry-pipeline metadata
-            hf.attrs["geometry_mode"] = self.geometry_mode
-
-            if hasattr(self, "stl_method"):
-                hf.attrs["stl_method"] = self.stl_method
-
-            if hasattr(self, "stl_tol"):
-                hf.attrs["stl_tol"] = self.stl_tol
-
             if self.conformal is not None:
                 self.conformal.save_to_h5(hf.create_group("conformal"))
             if self.bg_material is not None:
                 hf.attrs["bg_material"] = self.bg_material
 
-            # Preserve STL ordering explicitly because it defines region
-            # priority in overlapping solids.
-            hf.create_dataset(
-                "stl_key_order",
-                data=np.asarray(
-                    list(self.stl_solids or {}),
-                    dtype="S",
-                ),
-            )
-
-            # Save stl_ variables as groups
+            # Save stl_ variables as groups, in the STL order: later solids
+            # take precedence where solids overlap.
             for attr in [
                 "stl_solids",
                 "stl_materials",
@@ -1274,7 +1215,7 @@ class GridFIT3D(PlotMixin):
                 "stl_rotate",
                 "stl_translate",
             ]:
-                grp = hf.create_group(attr)
+                grp = hf.create_group(attr, track_order=True)
                 dct = getattr(self, attr)
                 if dct is None or not isinstance(dct, dict):
                     dct = {}
@@ -1319,64 +1260,17 @@ class GridFIT3D(PlotMixin):
             print("Loading grid from HDF5 file:", filename)
 
         with h5py.File(filename, "r") as hf:
-            # ----------------------------------------------------------
-            # Grid coordinates
-            # ----------------------------------------------------------
+            # reconstruct stl dicts
             self.x = hf["x"][()]
             self.y = hf["y"][()]
             self.z = hf["z"][()]
             self.Nx, self.Ny, self.Nz = len(self.x), len(self.y), len(self.z)
 
-            # ----------------------------------------------------------
-            # Geometry-pipeline metadata
-            # ----------------------------------------------------------
-            # Grids saved before conformal support have no geometry_mode
-            # attribute and are staircase grids.
-            geometry_mode = hf.attrs.get("geometry_mode", "staircase")
-
-            if isinstance(geometry_mode, bytes):
-                geometry_mode = geometry_mode.decode()
-
-            self.geometry_mode = str(geometry_mode).lower()
-
-            if self.geometry_mode not in ("staircase", "conformal"):
-                raise ValueError(
-                    f"Invalid geometry_mode stored in HDF5 file: {self.geometry_mode}"
-                )
-
-            if "stl_method" in hf.attrs:
-                stl_method = hf.attrs["stl_method"]
-
-                if isinstance(stl_method, bytes):
-                    stl_method = stl_method.decode()
-
-                self.stl_method = str(stl_method)
-
-            # Older files (and upstream since #130) do not store stl_tol.
-            self.stl_tol = float(hf.attrs.get("stl_tol", 1e-3))
-
+            self.geometry_mode = "conformal" if "conformal" in hf else "staircase"
             if "bg_material" in hf.attrs:
                 self.bg_material = [float(v) for v in hf.attrs["bg_material"]]
 
-            # ----------------------------------------------------------
-            # Preserve STL ordering
-            # ----------------------------------------------------------
-            if "stl_key_order" in hf:
-                stl_key_order = []
-
-                for value in hf["stl_key_order"][()]:
-                    if isinstance(value, bytes):
-                        value = value.decode()
-
-                    stl_key_order.append(str(value))
-
-            else:
-                # Backward compatibility with old files.
-                stl_key_order = list(hf["stl_solids"].keys())
-
-            # ----------------------------------------------------------
-            # STL dictionaries
-            # ----------------------------------------------------------
+            # Load stl_ variables from groups
             for attr in [
                 "stl_solids",
                 "stl_materials",
@@ -1387,23 +1281,13 @@ class GridFIT3D(PlotMixin):
             ]:
                 dct = {}
                 grp = hf[attr]
-
-                for key in stl_key_order:
-                    if key not in grp:
-                        continue
-
+                for key in grp.keys():
                     val = grp[key][()]
-
+                    # Decode bytes to string if needed
                     if isinstance(val, bytes):
                         val = val.decode()
-
                     dct[key] = val
-
-                setattr(
-                    self,
-                    attr,
-                    dct,
-                )
+                setattr(self, attr, dct)
 
         # recompute dx, dy, dz
         self.dx = np.diff(self.x)
