@@ -62,17 +62,17 @@ def test_thin_layer_inside_edge(tmp_path):
         np.testing.assert_allclose(eps, 1.0)
 
 
-def test_thin_conductor_fill(tmp_path):
-    """A PEC plate of 30% of a cell lies between the node planes x = 0.4 and
-    0.5 and spans the whole cross-section, so every node is in vacuum. One E
-    DOF per edge cannot resolve the plate, so the cells around it are filled
-    with PEC: the tangential E on both node planes is eliminated and the
-    plate closes the box. A field started left of the plate never reaches
-    the right half (without the fill the plate is transparent)."""
-    x0 = 0.42  # inside the cell [0.4, 0.5]
-    pv.Box(bounds=(x0, x0 + 0.03, -1, 2, -1, 2)).triangulate().save(
-        tmp_path / "plate.stl"
-    )
+@pytest.mark.parametrize("angle", [0, 40])
+def test_thin_conductor_fill(tmp_path, angle):
+    """A PEC plate of 30% of a cell spans the cross-section of a PEC box,
+    either between the node planes x = 0.4 and 0.5 (every node in vacuum)
+    or tilted about z (nodes inside the plate). One E DOF per edge cannot
+    resolve the plate, so the cells around it are filled with PEC and the
+    plate closes the box: a field started on one side never reaches the
+    other side (without the fill the plate is transparent)."""
+    centre = np.array([0.435, 0.5, 0.5])  # inside the cell [0.4, 0.5]
+    plate = pv.Box(bounds=(-0.015, 0.015, -2, 2, -2, 2)).rotate_z(angle)
+    plate.translate(centre).triangulate().save(tmp_path / "plate.stl")
     with pytest.warns(UserWarning, match="thinner than the mesh"):
         grid = GridFIT3D(
             *(0, 1) * 3,
@@ -84,23 +84,28 @@ def test_thin_conductor_fill(tmp_path):
             geometry_mode="conformal",
             verbose=0,
         )
-    assert not grid.region_ids["primal"].any()
+    assert grid.region_ids["primal"].any() == bool(angle)
     solver = SolverFIT3D(
         grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=True, verbose=0
     )
-    for d in "yz":
-        assert not solver.ieps.to_matrix(d)[4:6, 1:-1, 1:-1].any()
 
-    # Random E on the active edges left of the plate (i < 4), then leapfrog.
-    i = np.arange(3 * solver.N) % solver.N % grid.Nx
-    active = solver.ieps.toarray() != 0
+    # Distance of the E DOFs (edge midpoints) from the plate mid-plane; the
+    # fill may extend the plate by up to one cell (0.1).
+    xyz = np.meshgrid(grid.x, grid.y, grid.z, indexing="ij")
+    nodes = np.stack([c.ravel(order="F") for c in xyz], axis=1)
+    dofs = np.concatenate([nodes + 0.05 * np.eye(3)[c] for c in range(3)])
+    normal = [np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0.0]
+    distance = (dofs - centre) @ normal
+
+    # Random E on the active edges left of the plate, then leapfrog.
+    left = (distance < -0.15) & (solver.ieps.toarray() != 0)
     rng = np.random.default_rng(0)
-    solver.E.fromarray(rng.standard_normal(3 * solver.N) * active * (i < 4))
+    solver.E.fromarray(rng.standard_normal(3 * solver.N) * left)
     for _ in range(200):
         solver.one_step()
     E = solver.E.toarray()
-    assert np.abs(E[i < 4]).max() > 0.1
-    assert not E[i >= 5].any()
+    assert np.abs(E[left]).max() > 0.1
+    assert not E[distance > 0.15].any()
 
 
 def test_lossy_interface_on_node_plane(tmp_path):

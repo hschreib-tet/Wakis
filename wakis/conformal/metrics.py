@@ -86,18 +86,40 @@ def conductor_cuts(grid):
     )
 
 
+def _touching_cells(mask, n_cells):
+    """Cells touching the marked edges or nodes of ``mask``: along each axis
+    where ``mask`` has one entry more than the cells, cell i touches entries
+    i and i + 1."""
+    cells = np.zeros(n_cells, dtype=bool)
+    shifts = [(0, 1) if m > n else (0,) for m, n in zip(mask.shape, n_cells)]
+    for shift in itertools.product(*shifts):
+        cells |= mask[tuple(slice(s, s + n) for s, n in zip(shift, n_cells))]
+    return cells
+
+
 def thin_conductor_fill(grid):
     """
     Cells filled with conductor at PEC features thinner than a cell.
 
-    A primal edge whose end nodes both lie outside the conductors but which
-    has a conductor part pierces a sheet thinner than the cell. One E DOF
-    per edge cannot resolve both sides of the sheet, and the cut metric
-    keeps the full normal share of the edge, so the sheet would be
-    electrically transparent. The four cells sharing such an edge are
-    filled instead: all their edges become conductor and their faces are
-    no longer cut. Like a staircase fill, this closes the sheet but may
-    extend it by up to one cell at its border.
+    One E DOF per edge cannot resolve both sides of a sheet thinner than
+    the cell, and the cut metric keeps the normal share of an edge on both
+    sides of it, so the sheet would be electrically transparent. The cells
+    touching such a sheet are filled instead: all their edges become
+    conductor and their faces are no longer cut. Like a staircase fill,
+    this closes the sheet but may extend it by up to one cell. Filled are
+    the cells
+
+    - around a primal edge with a conductor part whose end nodes both lie
+      outside the conductors (the edge pierces the sheet);
+    - around a conductor node whose neighbours on both sides along an axis
+      lie outside (the node lies inside the sheet) and which has an outside
+      neighbour along another axis. In a sheet along a node plane the
+      in-plane edges are conductor and close it; in a tilted, curved or
+      narrow sheet the edges at the node would leak.
+
+    Slots narrower than a cell (e.g. between RF fingers) are not resolved:
+    depending on the grid lines they stay open as a cell-sized hole or are
+    closed by the fill.
 
     Returns
     -------
@@ -106,29 +128,35 @@ def thin_conductor_fill(grid):
         cells.
     """
     _, is_conductor = region_type_flags(grid)
-    n_cells = np.array([grid.Nx - 1, grid.Ny - 1, grid.Nz - 1])
+    n_cells = (grid.Nx - 1, grid.Ny - 1, grid.Nz - 1)
+    filled = np.zeros(n_cells, dtype=bool)
 
-    cells = []
-    for axis, direction in enumerate("xyz"):
+    for direction in "xyz":
         parts = grid.edge_fractions["primal"][direction]
         start, end = edge_region_ids(grid, "primal", direction)
-        i, j, k = parts.index.T
-        pierced = (
-            is_conductor[parts.region]
-            & (parts.fraction > 0.0)
-            & ~is_conductor[start[i, j, k]]
-            & ~is_conductor[end[i, j, k]]
-        )
-        edge = np.unique(parts.index[pierced], axis=0)
-        # The cells sharing an edge lie at offsets -1 and 0 across it.
-        across = [b for b in range(3) if b != axis]
-        for shift in itertools.product((-1, 0), repeat=2):
-            cell = edge.copy()
-            cell[:, across] += shift
-            cells.append(cell)
-    cells = np.concatenate(cells)
-    cells = np.unique(cells[np.all((cells >= 0) & (cells < n_cells), axis=1)], axis=0)
+        pierced = np.zeros(start.shape, dtype=bool)
+        has_conductor = is_conductor[parts.region] & (parts.fraction > 0.0)
+        pierced[tuple(parts.index[has_conductor].T)] = True
+        pierced &= ~is_conductor[start] & ~is_conductor[end]
+        filled |= _touching_cells(pierced, n_cells)
 
+    # Outside the domain counts as conductor: no outside neighbours there.
+    conductor = np.pad(is_conductor[grid.region_ids["primal"]], 1, constant_values=True)
+    outside = [
+        [~np.roll(conductor, s, a)[1:-1, 1:-1, 1:-1] for s in (1, -1)] for a in range(3)
+    ]
+    sheet_node = conductor[1:-1, 1:-1, 1:-1] & np.any(
+        [
+            outside[a][0]
+            & outside[a][1]
+            & np.any([outside[b] for b in range(3) if b != a], axis=(0, 1))
+            for a in range(3)
+        ],
+        axis=0,
+    )
+    filled |= _touching_cells(sheet_node, n_cells)
+
+    cells = np.argwhere(filled)
     edges, faces = [], []
     for axis, direction in enumerate("xyz"):
         across = [b for b in range(3) if b != axis]
