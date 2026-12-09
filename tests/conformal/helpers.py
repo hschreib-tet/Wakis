@@ -14,7 +14,7 @@ import pytest
 import pyvista as pv
 
 from wakis import GridFIT3D, SolverFIT3D
-from wakis.conformal.intersections import flat_field_index
+from wakis.conformal.intersections import flat_field_index, node_coordinates
 
 # PEC pillbox: radius R, length L (closed by the PEC domain boundaries in z).
 R = 0.1
@@ -90,7 +90,7 @@ def conformal_grid(engine, solids, nodes, stl_method="legacy", **kwargs):
 
 def edges(grid, grid_type, direction):
     """Geometry indices and end points of all edges of one family."""
-    nodes = grid._get_grid_coordinates(grid_type)
+    nodes = node_coordinates(grid, grid_type)
     shape = np.array([len(c) for c in nodes])
     axis = "xyz".index(direction)
     shape[axis] -= 1
@@ -104,7 +104,7 @@ def edges(grid, grid_type, direction):
 def faces(grid, grid_type, direction):
     """Geometry indices and corners (counter-clockwise) of all faces of one
     family."""
-    nodes = grid._get_grid_coordinates(grid_type)
+    nodes = node_coordinates(grid, grid_type)
     axis = "xyz".index(direction)
     a, b = (axis + 1) % 3, (axis + 2) % 3
     shape = np.array([len(c) - 1 for c in nodes])

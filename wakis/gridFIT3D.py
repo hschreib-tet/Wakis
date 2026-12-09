@@ -827,12 +827,6 @@ class GridFIT3D(PlotMixin):
         if self.conformal is not None:
             self.conformal.build(self)
 
-    def _get_grid_coordinates(self, grid_type):
-        """Node coordinates of the primal or dual grid."""
-        if grid_type == "primal":
-            return self.x, self.y, self.z
-        return self.tx, self.ty, self.tz
-
     def _check_thin_features(self, key, mask):
         """Report under-resolved solid features sampled only at edge midpoints."""
         if not self.verbose:

@@ -17,7 +17,12 @@ import numpy as np
 from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
-from .intersections import face_polygons, flat_field_index, region_type_flags
+from .intersections import (
+    face_polygons,
+    flat_field_index,
+    node_coordinates,
+    region_type_flags,
+)
 
 
 def plot_mesh_materials(
@@ -128,7 +133,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
     a, b = (d for d in "xyz" if d != normal)
     ia, ib = "xyz".index(a), "xyz".index(b)
     grid = solver.grid
-    coords = grid._get_grid_coordinates(grid_type)
+    coords = node_coordinates(grid, grid_type)
     ca, cb = coords[ia], coords[ib]
 
     def plane(values, plane_index=index):
@@ -373,8 +378,8 @@ def _mesh_slice_diagnostics(solver, grid_type, normal, index, conformal):
     axis = "xyz".index(normal)
     a, b = (d for d in "xyz" if d != normal)
     ia, ib = "xyz".index(a), "xyz".index(b)
-    coords = grid._get_grid_coordinates(grid_type)
-    primal = grid._get_grid_coordinates("primal")
+    coords = node_coordinates(grid, grid_type)
+    primal = node_coordinates(grid, "primal")
 
     def points(edge, plane_index, coords, d):
         # In-plane position of the edges (geometry indices) on the plane:

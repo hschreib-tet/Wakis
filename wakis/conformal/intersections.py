@@ -160,6 +160,13 @@ class EdgeIntersections:
             )
 
 
+def node_coordinates(grid, grid_type):
+    """Node coordinates (x, y, z) of the primal or dual grid."""
+    if grid_type == "primal":
+        return grid.x, grid.y, grid.z
+    return grid.tx, grid.ty, grid.tz
+
+
 def solid_ids(stl_keys, stl_materials, bg_material):
     """
     Number the background and the STL solids for the conformal engines.
@@ -330,7 +337,7 @@ def face_polygons(grid, grid_type, face_direction, face, edges):
         carries a normal.
     """
     shape = np.array(grid.conformal.region_ids[grid_type].shape)
-    coordinates = grid._get_grid_coordinates(grid_type)
+    coordinates = node_coordinates(grid, grid_type)
     region_ids = grid.conformal.region_ids[grid_type]
     unit = np.eye(3, dtype=np.int64)
     normal_axis = "xyz".index(face_direction)

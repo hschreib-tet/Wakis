@@ -39,6 +39,7 @@ from .intersections import (
     EdgeIntersections,
     edge_region_ids,
     is_conductor_region,
+    node_coordinates,
     normal_normal_edge_mask,
 )
 
@@ -57,7 +58,7 @@ def _trace_grid_line(
     Returns all geometric intersections, already assigned to their
     corresponding grid edges.
     """
-    coordinates = grid._get_grid_coordinates(grid_type)
+    coordinates = node_coordinates(grid, grid_type)
     axis = "xyz".index(direction)
     axis_coordinates = np.asarray(coordinates[axis], dtype=float)
 
@@ -471,7 +472,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
         crossing.
     """
     axis = "xyz".index(direction)
-    coordinates = grid._get_grid_coordinates(grid_type)
+    coordinates = node_coordinates(grid, grid_type)
     transverse_axes = [k for k in range(3) if k != axis]
     start_regions, end_regions = edge_region_ids(grid, grid_type, direction)
     transition = start_regions != end_regions
@@ -489,7 +490,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     )
     # A plane closer to a grid line than the tolerance contains it.
     plane_tolerance = grid.conformal.tol * min(
-        np.min(np.diff(c)) for c in grid._get_grid_coordinates("primal")
+        np.min(np.diff(c)) for c in node_coordinates(grid, "primal")
     )
 
     records = {"index": [], "alpha": [], "normal": []}

@@ -13,6 +13,7 @@ from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
 from .intersections import (
+    node_coordinates,
     region_type_flags,
     solid_ids,
     split_faces,
@@ -176,7 +177,7 @@ class ConformalGeometry:
             ("primal", self.primal_node_masks),
             ("dual", self.dual_node_masks),
         ):
-            shape = tuple(len(c) for c in grid._get_grid_coordinates(grid_type))
+            shape = tuple(len(c) for c in node_coordinates(grid, grid_type))
             ids = np.zeros(shape, dtype=dtype)
             for key, region_id in self.region_key_to_id.items():
                 ids[node_masks[key]] = region_id
@@ -287,7 +288,7 @@ class ConformalGeometry:
             ("primal_node_masks", "primal"),
             ("dual_node_masks", "dual"),
         ):
-            shape = tuple(len(c) for c in grid._get_grid_coordinates(grid_type))
+            shape = tuple(len(c) for c in node_coordinates(grid, grid_type))
             for key, dataset in group[name].items():
                 mask = np.asarray(dataset[()], dtype=bool)
                 if mask.shape != shape:
