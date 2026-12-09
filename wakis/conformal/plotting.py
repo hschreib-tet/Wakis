@@ -189,7 +189,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
         if conformal:
             floored = np.isin(flat, solver.area_floored_faces).reshape(values.shape)
             _, is_conductor = region_type_flags(grid)
-            conductor = is_conductor[plane(grid.region_ids["primal"])]
+            conductor = is_conductor[plane(grid.conformal.region_ids["primal"])]
             corners = np.stack(
                 [
                     conductor[:-1, :-1],
@@ -202,13 +202,13 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
             # Faces cut by a conductor wall and split in the contract:
             # draw the part in the normal material and the conductor
             # part separately.
-            listed = mixed & np.isin(flat, grid.face_fractions["primal"].face)
+            listed = mixed & np.isin(flat, grid.conformal.face_fractions["primal"].face)
             split = face_polygons(
                 grid,
                 "primal",
                 normal,
                 face[listed],
-                grid.edge_intersections["primal"],
+                grid.conformal.edge_intersections["primal"],
             )
             normal_side = ~is_conductor[split["regions"]]
             drawn = normal_side.any(axis=1)
@@ -240,7 +240,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
                 continue
             start = orient(conductor[:-1, :] if d == a else conductor[:, :-1])
             end = orient(conductor[1:, :] if d == a else conductor[:, 1:])
-            cuts = grid.edge_intersections["primal"][d]
+            cuts = grid.conformal.edge_intersections["primal"][d]
             on_plane = cuts.index[:, axis] == index
             alpha = np.full(alive.shape, np.nan)
             alpha[
@@ -366,8 +366,9 @@ def _mesh_slice_diagnostics(solver, grid_type, normal, index, conformal):
     """
     empty = np.empty((0, 2))
     grid = solver.grid
-    if not conformal or not grid.conformal_diagnostics:
+    if not conformal or not grid.conformal.diagnostics:
         return {"thin_feature": empty, "inconsistent": empty}
+    diagnostics = grid.conformal.diagnostics
 
     axis = "xyz".index(normal)
     a, b = (d for d in "xyz" if d != normal)
@@ -390,15 +391,14 @@ def _mesh_slice_diagnostics(solver, grid_type, normal, index, conformal):
     result = {}
     for key in ("thin_feature", "inconsistent"):
         found = [
-            points(grid.conformal_diagnostics[grid_type][d][key], index, coords, d)
-            for d in (a, b)
+            points(diagnostics[grid_type][d][key], index, coords, d) for d in (a, b)
         ]
         # Dual plane t[i] cuts the primal edges i-1 along the normal at
         # their midpoints: these edges pierce the dual faces of the plane.
         if grid_type == "dual":
             found.append(
                 points(
-                    grid.conformal_diagnostics["primal"][normal][key],
+                    diagnostics["primal"][normal][key],
                     index - 1,
                     primal,
                     normal,

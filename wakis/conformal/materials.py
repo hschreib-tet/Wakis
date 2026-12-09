@@ -36,7 +36,7 @@ def region_material_table(grid, eps_r_bg, mu_r_bg, sigma_bg):
     """
     table = np.array(
         [[eps_r_bg, mu_r_bg, sigma_bg]]
-        + [grid.stl_materials[key] for key in grid.region_key_to_id],
+        + [grid.stl_materials[key] for key in grid.conformal.region_key_to_id],
         dtype=float,
     )
     return {"eps_r": table[:, 0], "mu_r": table[:, 1], "sigma": table[:, 2]}
@@ -76,7 +76,7 @@ def _edge_parts(grid, region_values, axis, line_grid):
     is_normal, _ = region_type_flags(grid)
     N = grid.Nx * grid.Ny * grid.Nz
     direction = "xyz"[axis]
-    parts = grid.edge_fractions[line_grid][direction]
+    parts = grid.conformal.edge_fractions[line_grid][direction]
     # Dual edges in the boundary planes have no DOF.
     flat = flat_field_index(grid, line_grid, "edge", direction, parts.index)
     has_dof = flat >= 0
@@ -118,7 +118,7 @@ def _face_parts(grid, region_values, axis, face_grid):
     """
     is_normal, _ = region_type_flags(grid)
     N = grid.Nx * grid.Ny * grid.Nz
-    parts = grid.face_fractions[face_grid]
+    parts = grid.conformal.face_fractions[face_grid]
     in_component = parts.face // N == axis
     region = parts.region[in_component]
     fraction = parts.fraction[in_component]
@@ -182,7 +182,7 @@ def _diagonal_material(grid, region_values, axis, line_grid, face_grid, tol=1e-1
         offset = np.ones(3, dtype=np.int64)
         offset[axis] = 0
         index = index + offset
-    region_ids = grid.region_ids[line_grid]
+    region_ids = grid.conformal.region_ids[line_grid]
     exists = index[:, axis] < region_ids.shape[axis] - 1
     last = np.array(region_ids.shape) - 1
     node = np.minimum(index, last)

@@ -10,9 +10,7 @@ import numpy as np
 import pyvista as pv
 from scipy.optimize import least_squares
 
-from .conformal import build_conformal_geometry, check_conformal_method
-from .conformal.intersections import node_region_ids, solid_ids
-from .conformal.stabilization import stabilization_settings
+from .conformal import ConformalGeometry
 from .field import Field
 from .logger import Logger
 from .materials import (
@@ -74,10 +72,7 @@ class GridFIT3D(PlotMixin):
         stl_tol=1e-3,
         geometry_mode="staircase",
         bg_material=None,
-        conformal_stabilization="area_floor",
-        conformal_stabilization_fraction=None,
-        conformal_min_edge_fraction=None,
-        conformal_method="raytracing",
+        conformal_options=None,
         subpixel_smoothing=False,
         subpixel_smoothing_factor=4,
         subpixel_smoothing_threshold=0.3,
@@ -166,32 +161,32 @@ class GridFIT3D(PlotMixin):
             grid. Default None (vacuum in the solver, unless its ``bg`` is
             given). As for the solids, eps_r = inf makes the background a
             PEC wall in conformal mode.
-        conformal_stabilization : {None, "area_floor"}, optional
-            Treatment of small cut cells at PEC walls in conformal mode,
-            which otherwise limit the stable time step. Default is
-            ``"area_floor"``; None keeps the exact cut areas, at the cost of a
-            time step that can become very small (the solver multiplies it by
-            sqrt(a_min), see ``SolverFIT3D``).
+        conformal_options : dict, optional
+            Conformal mode only; all keys optional:
 
-            ``"area_floor"``: the geometry is kept. In the time-stepping
-            metric, primal faces cut by a conductor use at least
-            ``conformal_stabilization_fraction`` as area fraction (a
-            simplified form of the area limitation of Benkler et al. 2006,
-            see the physics guide), and edges with an active fraction below
-            ``conformal_min_edge_fraction`` are treated as inside the
-            conductor. Without the edge elimination, raised areas next to
-            nearly covered edges create spurious low-frequency modes.
-        conformal_stabilization_fraction : float, optional
-            Area floor: minimum area fraction of conductor-cut faces,
-            0 < value <= 1. Default is 0.1.
-        conformal_min_edge_fraction : float, optional
-            Area floor only: conductor-cut edges with a smaller active
-            fraction are eliminated (E set to zero), 0 <= value < 0.5.
-            Default (None) uses the area floor value.
-        conformal_method : {"raytracing"}, optional
-            Backend computing the STL intersections in conformal mode.
-            ``"raytracing"`` intersects the grid lines exactly with the STL
-            triangles. Default is ``"raytracing"``.
+            - ``"method"``: backend computing the STL intersections.
+              ``"raytracing"`` (default) intersects the grid lines exactly
+              with the STL triangles.
+            - ``"stabilization"``: treatment of small cut cells at PEC walls,
+              which otherwise limit the stable time step. ``"area_floor"``
+              (default) keeps the geometry; in the time-stepping metric,
+              primal faces cut by a conductor use at least ``"area_floor"``
+              as area fraction (a simplified form of the area limitation of
+              Benkler et al. 2006, see the physics guide), and edges with an
+              active fraction below ``"min_edge_fraction"`` are treated as
+              inside the conductor. Without the edge elimination, raised
+              areas next to nearly covered edges create spurious
+              low-frequency modes. None keeps the exact cut areas, at the
+              cost of a time step that can become very small (the solver
+              multiplies it by sqrt(a_min), see ``SolverFIT3D``).
+            - ``"area_floor"``: minimum area fraction of conductor-cut faces,
+              0 < value <= 1. Default 0.1.
+            - ``"min_edge_fraction"``: conductor-cut edges with a smaller
+              active fraction are eliminated (E set to zero),
+              0 <= value < 0.5. Default: the area floor.
+
+            The validated settings and the cut data are kept in
+            ``grid.conformal`` (``conformal.ConformalGeometry``).
         subpixel_smoothing : bool, default False
             Oversample non-vacuum STL solids around each staggered field sample
             in staircase mode.
@@ -241,6 +236,9 @@ class GridFIT3D(PlotMixin):
             Inactive terminal storage planes are false.
         stl_solids, stl_materials, stl_colors : dict
             STL solid file paths, materials, and colors.
+        conformal : ConformalGeometry or None
+            Settings, node classification and cut data of the conformal
+            geometry; None in staircase mode.
         (...)
         """
 
@@ -263,42 +261,11 @@ class GridFIT3D(PlotMixin):
 
         self.bg_material = None if bg_material is None else material_values(bg_material)
 
-        (
-            self.conformal_stabilization,
-            self.conformal_area_floor,
-            self.conformal_min_edge_fraction,
-        ) = stabilization_settings(
-            conformal_stabilization,
-            conformal_stabilization_fraction,
-            conformal_min_edge_fraction,
-        )
-        self.conformal_method = check_conformal_method(conformal_method)
-
-        # Sparse cut data from the conformal backend (see
-        # conformal/intersections.py): the edge and face fractions the
-        # physics reads, the represented crossings (if the backend has
-        # them) and its geometry diagnostics.
-        self.edge_fractions = {}
-        self.face_fractions = {}
-        self.edge_intersections = {}
-        self.conformal_diagnostics = {}
-
-        # Point-based STL masks on the primal and dual grids
-        self.primal_node_masks = {}
-        self.dual_node_masks = {}
-
-        # Unique region IDs on primal and dual grid points.
-        # Region 0 is always the background.
-        self.region_ids = {
-            "primal": None,
-            "dual": None,
-        }
-
-        (
-            self.region_id_to_key,
-            self.region_key_to_id,
-            self.region_material_types,
-        ) = solid_ids({}, {}, self.bg_material)
+        if self.geometry_mode != "conformal" and conformal_options is not None:
+            raise ValueError("conformal_options requires geometry_mode='conformal'.")
+        self.conformal = None
+        if self.geometry_mode == "conformal":
+            self.conformal = ConformalGeometry(conformal_options, self.bg_material)
 
         # Grid data
         # generate from file
@@ -374,16 +341,9 @@ class GridFIT3D(PlotMixin):
         self.update_logger(["stl_solids", "stl_materials"])
         if self.bg_material is not None:
             self.update_logger(["bg_material"])
-        if self.geometry_mode == "conformal":
-            self.update_logger(
-                [
-                    "geometry_mode",
-                    "conformal_method",
-                    "conformal_stabilization",
-                    "conformal_area_floor",
-                    "conformal_min_edge_fraction",
-                ]
-            )
+        if self.conformal is not None:
+            self.update_logger(["geometry_mode"])
+            self.logger.grid["conformal_options"] = self.conformal.options
         if stl_rotate != [0.0, 0.0, 0.0]:
             self.update_logger(["stl_rotate"])
         if stl_translate != [0.0, 0.0, 0.0]:
@@ -612,10 +572,7 @@ class GridFIT3D(PlotMixin):
                 geometry_mode=self.geometry_mode,
                 stl_method=self.stl_method,
                 bg_material=self.bg_material,
-                conformal_stabilization=self.conformal_stabilization,
-                conformal_stabilization_fraction=self.conformal_area_floor,
-                conformal_min_edge_fraction=self.conformal_min_edge_fraction,
-                conformal_method=self.conformal_method,
+                conformal_options=self.conformal and self.conformal.options,
                 subpixel_smoothing=self.subpixel_smoothing,
                 subpixel_smoothing_factor=self.subpixel_smoothing_factor,
                 subpixel_smoothing_threshold=self.subpixel_smoothing_threshold,
@@ -687,11 +644,10 @@ class GridFIT3D(PlotMixin):
                     "Attribute `stl_materials` must contain a string or a dictionary"
                 )
 
-        (
-            self.region_id_to_key,
-            self.region_key_to_id,
-            self.region_material_types,
-        ) = solid_ids(self.stl_solids, self.stl_materials, self.bg_material)
+        if self.conformal is not None:
+            self.conformal.set_regions(
+                self.stl_solids, self.stl_materials, self.bg_material
+            )
 
         # Material library lookup and conversion to [eps, mu, sigma] format
         for key in self.stl_solids.keys():
@@ -882,13 +838,14 @@ class GridFIT3D(PlotMixin):
             dual_mask.to_matrix("z")[:-1, :-1, :] = mask[1::2, 1::2, ::2]
             self.dual_masks[key] = dual_mask
 
-            if self.geometry_mode == "conformal":
+            if self.conformal is not None:
                 # The conformal node masks lie on the same lattice: primal
                 # nodes at even indices; dual points are the cell centres (odd
                 # indices) and their projections onto the domain faces.
-                self.primal_node_masks[key] = mask[::2, ::2, ::2].astype(bool)
+                conformal = self.conformal
+                conformal.primal_node_masks[key] = mask[::2, ::2, ::2].astype(bool)
                 dual_index = [np.r_[0, 1 : n - 1 : 2, n - 1] for n in mask.shape]
-                self.dual_node_masks[key] = mask[np.ix_(*dual_index)].astype(bool)
+                conformal.dual_node_masks[key] = mask[np.ix_(*dual_index)].astype(bool)
             else:
                 # Conformal grids report thin features from the exact STL
                 # crossings instead (_warn_interface_diagnostics).
@@ -908,14 +865,8 @@ class GridFIT3D(PlotMixin):
                     f"    * STL solid {key}: {np.sum(solid_mask)} samples marked inside the solid."
                 )
 
-        if self.geometry_mode == "conformal":
-            self.region_ids = node_region_ids(self)
-            (
-                self.edge_fractions,
-                self.edge_intersections,
-                self.face_fractions,
-                self.conformal_diagnostics,
-            ) = build_conformal_geometry(self)
+        if self.conformal is not None:
+            self.conformal.build(self)
 
     def _get_grid_coordinates(self, grid_type):
         """Node coordinates of the primal or dual grid."""
@@ -1299,12 +1250,8 @@ class GridFIT3D(PlotMixin):
             if hasattr(self, "stl_tol"):
                 hf.attrs["stl_tol"] = self.stl_tol
 
-            # The small-cut-cell treatment changes the solver metrics, so a
-            # reloaded grid must reproduce it.
-            hf.attrs["conformal_stabilization"] = self.conformal_stabilization
-            hf.attrs["conformal_area_floor"] = self.conformal_area_floor
-            hf.attrs["conformal_min_edge_fraction"] = self.conformal_min_edge_fraction
-            hf.attrs["conformal_method"] = self.conformal_method
+            if self.conformal is not None:
+                self.conformal.save_to_h5(hf.create_group("conformal"))
             if self.bg_material is not None:
                 hf.attrs["bg_material"] = self.bg_material
 
@@ -1349,25 +1296,13 @@ class GridFIT3D(PlotMixin):
                         "grid_" + key, data=np.asarray(self.grid.cell_data[key])
                     )
 
-                # Conformal node masks (primal and dual grid points)
-                if key in self.primal_node_masks:
-                    hf.create_dataset(
-                        "grid_primal_nodes_" + key,
-                        data=np.asarray(self.primal_node_masks[key], dtype=bool),
-                    )
-
-                if key in self.dual_node_masks:
-                    hf.create_dataset(
-                        "grid_dual_nodes_" + key,
-                        data=np.asarray(self.dual_node_masks[key], dtype=bool),
-                    )
-
     def load_from_h5(self, filename):
         """
         Load grid axis arrays and STL metadata from an HDF5 file.
 
         Restore primal node arrays, current-format STL masks, the background
-        material type and the conformal small-cut-cell treatment. Dual
+        material and, in conformal mode, ``grid.conformal`` (its options and
+        node masks; the cut data is recomputed from the STL files). Dual
         coordinates and all FIT metrics are recomputed from the node arrays.
         Packed electric masks are restored when present; older files leave
         primal_masks empty without querying the original STL files.
@@ -1420,24 +1355,8 @@ class GridFIT3D(PlotMixin):
             # Older files (and upstream since #130) do not store stl_tol.
             self.stl_tol = float(hf.attrs.get("stl_tol", 1e-3))
 
-            if "conformal_stabilization" in hf.attrs:
-                (
-                    self.conformal_stabilization,
-                    self.conformal_area_floor,
-                    self.conformal_min_edge_fraction,
-                ) = stabilization_settings(
-                    str(hf.attrs["conformal_stabilization"]),
-                    float(hf.attrs["conformal_area_floor"]),
-                    float(hf.attrs["conformal_min_edge_fraction"]),
-                )
-
             if "bg_material" in hf.attrs:
                 self.bg_material = [float(v) for v in hf.attrs["bg_material"]]
-
-            # Grids saved before the backends were selectable used ray tracing.
-            self.conformal_method = check_conformal_method(
-                hf.attrs.get("conformal_method", "raytracing")
-            )
 
             # ----------------------------------------------------------
             # Preserve STL ordering
@@ -1485,12 +1404,6 @@ class GridFIT3D(PlotMixin):
                     attr,
                     dct,
                 )
-
-            (
-                self.region_id_to_key,
-                self.region_key_to_id,
-                self.region_material_types,
-            ) = solid_ids(self.stl_solids, self.stl_materials, self.bg_material)
 
         # recompute dx, dy, dz
         self.dx = np.diff(self.x)
@@ -1545,44 +1458,11 @@ class GridFIT3D(PlotMixin):
                     material_mask.fromarray(mask)
                     getattr(self, name)[key] = material_mask
 
-            # Conformal node masks (only written in conformal mode).
-            for key in self.stl_solids.keys():
-                for name, masks, shape in (
-                    (
-                        "grid_primal_nodes_",
-                        self.primal_node_masks,
-                        (len(self.x), len(self.y), len(self.z)),
-                    ),
-                    (
-                        "grid_dual_nodes_",
-                        self.dual_node_masks,
-                        (len(self.tx), len(self.ty), len(self.tz)),
-                    ),
-                ):
-                    if name + key not in hf:
-                        continue
-                    node_mask = np.asarray(hf[name + key][()], dtype=bool)
-                    if node_mask.shape != shape:
-                        raise ValueError(
-                            f"Node mask '{name + key}' has shape "
-                            f"{node_mask.shape}; the current grid requires "
-                            f"{shape}. Recreate and save the grid with the "
-                            "current Wakis version."
-                        )
-                    masks[key] = node_mask
-
-            if (
-                self.geometry_mode == "conformal"
-                and all(key in self.primal_node_masks for key in self.stl_solids)
-                and all(key in self.dual_node_masks for key in self.stl_solids)
-            ):
-                self.region_ids = node_region_ids(self)
-                (
-                    self.edge_fractions,
-                    self.edge_intersections,
-                    self.face_fractions,
-                    self.conformal_diagnostics,
-                ) = build_conformal_geometry(self)
+            self.conformal = None
+            if self.geometry_mode == "conformal":
+                self.conformal = ConformalGeometry.load_from_h5(hf["conformal"], self)
+                if self.stl_solids:
+                    self.conformal.build(self)
 
         # add verbosity
         if self.verbose > 1:

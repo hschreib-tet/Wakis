@@ -16,7 +16,7 @@ diagnostics; the faces are split along the crossings in
 ``intersections.py``.
 
 The entry point is ``trace_intersections(grid)``, called by
-``build_conformal_geometry`` for ``conformal_method="raytracing"``.
+``ConformalGeometry.build`` for ``conformal_options={"method": "raytracing"}``.
 
 Limits: faces are split along one straight line between two cut points, so
 a face pierced by an edge or tip of a solid, or crossed by two separate
@@ -316,7 +316,7 @@ def _load_stl_surfaces(grid):
     """
     surfaces = {}
     facet_planes = {}
-    for key, region_id in grid.region_key_to_id.items():
+    for key, region_id in grid.conformal.region_key_to_id.items():
         surface = grid.read_stl(key)
         locator = vtkStaticCellLocator()
         locator.SetDataSet(surface)
@@ -469,14 +469,17 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     transverse_axes = [k for k in range(3) if k != axis]
     start_regions, end_regions = edge_region_ids(grid, grid_type, direction)
     transition = start_regions != end_regions
-    transverse_shape = np.delete(grid.region_ids[grid_type].shape, axis)
+    conformal = grid.conformal
+    transverse_shape = np.delete(conformal.region_ids[grid_type].shape, axis)
     lines = np.ndindex(*transverse_shape)
     if grid_type == "dual":
         transition &= normal_normal_edge_mask(grid, grid_type, direction)
         traced = np.any(transition, axis=axis)
         lines = (line for line in lines if traced[line])
     node_masks = (
-        grid.primal_node_masks if grid_type == "primal" else grid.dual_node_masks
+        conformal.primal_node_masks
+        if grid_type == "primal"
+        else conformal.dual_node_masks
     )
     # A plane closer to a grid line than the STL tolerance contains it.
     plane_tolerance = grid.stl_tol * min(
@@ -516,8 +519,8 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
             if grid_type == "dual" and not transition[edge_index]:
                 continue
             start_inside = {
-                grid.region_key_to_id[key]: bool(node_masks[key][edge_index])
-                for key in grid.stl_solids
+                region_id: bool(node_masks[key][edge_index])
+                for key, region_id in conformal.region_key_to_id.items()
             }
             crossing, parts, thin, inconsistent = _resolve_edge(
                 grid,
@@ -584,7 +587,7 @@ def trace_intersections(grid):
     Parameters
     ----------
     grid : GridFIT3D
-        Conformal grid with classified nodes (``region_ids``).
+        Conformal grid with classified nodes (``grid.conformal.region_ids``).
 
     Returns
     -------

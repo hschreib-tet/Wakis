@@ -38,10 +38,9 @@ def test_cut_metrics_tilted_wall(tmp_path, engine):
         stl_solids={"wall": path},
         stl_materials={"wall": "pec"},
         geometry_mode="conformal",
-        conformal_stabilization=None,
+        conformal_options={**ENGINES[engine], "stabilization": None},
         stl_method="legacy",
         verbose=0,
-        **ENGINES[engine],
     )
     solver = SolverFIT3D(grid, use_stl=True, verbose=0)
     L, iA = solver.L.toarray(), solver.iA.toarray()

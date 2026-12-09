@@ -58,7 +58,7 @@ def test_background(grid_background, solver_bg, expected):
             build()
         return
     grid, solver = build()
-    assert grid.region_material_types[0] == expected[0]
+    assert grid.conformal.region_material_types[0] == expected[0]
     assert solver.eps_bg / epsilon_0 == pytest.approx(expected[1])
 
 
@@ -76,11 +76,16 @@ def test_grid_h5_without_stl_tol(tmp_path):
 
 
 def test_conformal_grid_h5_roundtrip(pillbox_stls, tmp_path):
-    """A conformal grid saved to HDF5 and loaded again gives a solver with
-    identical cut-cell metrics and materials."""
-    grid = pillbox_grid(pillbox_stls, "conformal", rod=True, n_cells=10)
+    """A conformal grid saved to HDF5 and loaded again keeps its conformal
+    options and gives a solver with identical cut-cell metrics and
+    materials."""
+    grid = pillbox_grid(
+        pillbox_stls, "conformal", rod=True, n_cells=10,
+        conformal_options={"area_floor": 0.2},
+    )  # fmt: skip
     grid.save_to_h5(str(tmp_path / "grid.h5"))
     loaded = GridFIT3D(load_from_h5=str(tmp_path / "grid.h5"), verbose=0)
+    assert loaded.conformal.options == grid.conformal.options
 
     original, reloaded = pec_solver(grid), pec_solver(loaded)
     for name in ("L", "iA", "ieps", "imu"):

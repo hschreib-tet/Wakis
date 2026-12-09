@@ -271,7 +271,6 @@ def test_tfsf_conformal_no_static_remnant(tmp_path):
         tmp_path,
         geometry_mode="conformal",
         bg_material="pec",
-        conformal_stabilization="area_floor",
     )
     wake = WakeSolver(
         q=1e-9,

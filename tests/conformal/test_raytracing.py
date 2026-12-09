@@ -54,16 +54,16 @@ def test_coincident_wall(tmp_path):
 
     grid = build(0.15, tmp_path / "coincident")
     reference = build(0.10, tmp_path / "reference")
-    slab = grid.region_key_to_id["slab"]
+    slab = grid.conformal.region_key_to_id["slab"]
     np.testing.assert_array_equal(
-        grid.region_ids["primal"], reference.region_ids["primal"]
+        grid.conformal.region_ids["primal"], reference.conformal.region_ids["primal"]
     )
 
     def wall(g):
         # Cut edges between PEC (0) and the slab, and the faces split there.
         edges = []
-        regions = g.region_ids["primal"]
-        for direction, cuts in g.edge_intersections["primal"].items():
+        regions = g.conformal.region_ids["primal"]
+        for direction, cuts in g.conformal.edge_intersections["primal"].items():
             step = np.eye(3, dtype=int)["xyz".index(direction)]
             start = regions[tuple(cuts.index.T)]
             end = regions[tuple((cuts.index + step).T)]
@@ -72,7 +72,7 @@ def test_coincident_wall(tmp_path):
             edges.append(np.column_stack((flat, cuts.alpha[pair])))
         edges = np.concatenate(edges)
         # PEC parts of the faces split between PEC and the slab.
-        parts = g.face_fractions["primal"]
+        parts = g.conformal.face_fractions["primal"]
         split = (parts.region == 0) & np.isin(
             parts.face, parts.face[parts.region == slab]
         )
@@ -150,12 +150,11 @@ def test_thin_gap_in_conductor(tmp_path):
             stl_solids={"gap": str(tmp_path / "gap.stl")},
             stl_materials={"gap": [4.0, 1, 0]},
             bg_material="pec",
-            conformal_stabilization="area_floor",
             geometry_mode="conformal",
             stl_method="legacy",
             verbose=0,
         )
-    assert not grid.region_ids["primal"].any()
+    assert not grid.conformal.region_ids["primal"].any()
     solver = SolverFIT3D(grid, bg="pec", use_stl=True, verbose=0)
     for d in "xyz":
         assert not solver.ieps.to_matrix(d)[1:-1, 1:-1, 1:-1].any()

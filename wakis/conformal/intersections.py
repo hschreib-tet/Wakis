@@ -31,8 +31,8 @@ the mapping of geometry arrays to field DOFs
 
 Edges are given by their geometry index (i, j, k) within their edge family,
 faces by their flat field index (see ``flat_field_index``).
-Region IDs are the solid IDs of ``GridFIT3D.region_ids``, 0 being the
-background.
+Region IDs are the solid IDs of ``GridFIT3D.conformal.region_ids``, 0 being
+the background.
 """
 
 import warnings
@@ -189,51 +189,24 @@ def solid_ids(stl_keys, stl_materials, bg_material):
     return region_id_to_key, region_key_to_id, region_material_types
 
 
-def node_region_ids(grid):
-    """
-    Solid ID of every primal and dual node, from the node masks of the grid.
-
-    This shared node classification is the input of every conformal engine;
-    later solids overwrite earlier ones where they overlap.
-
-    Returns
-    -------
-    dict
-        Per grid type, an integer array of the node shape.
-    """
-    dtype = np.min_scalar_type(len(grid.stl_solids))
-    region_ids = {}
-    for grid_type, node_masks in (
-        ("primal", grid.primal_node_masks),
-        ("dual", grid.dual_node_masks),
-    ):
-        shape = tuple(len(c) for c in grid._get_grid_coordinates(grid_type))
-        ids = np.zeros(shape, dtype=dtype)
-        for key, region_id in grid.region_key_to_id.items():
-            ids[np.asarray(node_masks[key], dtype=bool)] = region_id
-        region_ids[grid_type] = ids
-    return region_ids
-
-
 def region_type_flags(grid):
     """
     Boolean arrays indexed by region ID: normal material, and conductor
     (PEC).
     """
-    types = np.array(
-        [grid.region_material_types[r] for r in range(len(grid.region_id_to_key))]
-    )
+    types = grid.conformal.region_material_types
+    types = np.array([types[r] for r in range(len(types))])
     return types == "normal", types == "pec"
 
 
 def is_conductor_region(grid, region_id):
     """Whether the region is a conductor (PEC)."""
-    return grid.region_material_types[region_id] == "pec"
+    return grid.conformal.region_material_types[region_id] == "pec"
 
 
 def edge_region_ids(grid, grid_type, direction):
     """Start and end region IDs of all edges in one direction (views)."""
-    region_ids = grid.region_ids[grid_type]
+    region_ids = grid.conformal.region_ids[grid_type]
     if direction == "x":
         return (region_ids[:-1, :, :], region_ids[1:, :, :])
     if direction == "y":
@@ -356,9 +329,9 @@ def face_polygons(grid, grid_type, face_direction, face, edges):
         repeating vertices; ``normal`` (n_split, 3), NaN where no cut edge
         carries a normal.
     """
-    shape = np.array(grid.region_ids[grid_type].shape)
+    shape = np.array(grid.conformal.region_ids[grid_type].shape)
     coordinates = grid._get_grid_coordinates(grid_type)
-    region_ids = grid.region_ids[grid_type]
+    region_ids = grid.conformal.region_ids[grid_type]
     unit = np.eye(3, dtype=np.int64)
     normal_axis = "xyz".index(face_direction)
     a, b = (normal_axis + 1) % 3, (normal_axis + 2) % 3
@@ -541,7 +514,7 @@ def split_faces(grid, grid_type, edges):
     FaceFractions
         Two rows per split face, the lower region ID first.
     """
-    shape = np.array(grid.region_ids[grid_type].shape)
+    shape = np.array(grid.conformal.region_ids[grid_type].shape)
     records = {"face": [], "regions": [], "fraction_a": [], "normal": []}
     for normal_axis, face_direction in enumerate("xyz"):
         a, b = (normal_axis + 1) % 3, (normal_axis + 2) % 3
@@ -574,7 +547,7 @@ def split_faces(grid, grid_type, edges):
     regions = np.concatenate(records["regions"])[keep]
     fraction_a = np.concatenate(records["fraction_a"])[keep]
     normal = np.concatenate(records["normal"])[keep]
-    dtype = grid.region_ids[grid_type].dtype
+    dtype = grid.conformal.region_ids[grid_type].dtype
     return FaceFractions(
         face=np.repeat(face[keep], 2),
         region=regions.reshape(-1).astype(dtype),
@@ -587,7 +560,7 @@ def edge_diagnostic_masks(grid, grid_type, direction):
     """
     Edges on which the conformal geometry is approximated or unreliable.
 
-    The backend stores them in ``conformal_diagnostics[grid_type]
+    The backend stores them in ``grid.conformal.diagnostics[grid_type]
     [direction]`` as geometry indices (n, 3) under ``"thin_feature"``
     (material structure thinner than the mesh) and ``"inconsistent"``
     (STL crossings and node classification disagree, e.g. open
@@ -597,7 +570,7 @@ def edge_diagnostic_masks(grid, grid_type, direction):
     masks = []
     for key in ("thin_feature", "inconsistent"):
         mask = np.zeros(start.shape, dtype=bool)
-        index = grid.conformal_diagnostics[grid_type][direction][key]
+        index = grid.conformal.diagnostics[grid_type][direction][key]
         mask[tuple(index.T)] = True
         masks.append(mask)
     return tuple(masks)

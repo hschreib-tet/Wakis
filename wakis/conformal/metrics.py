@@ -61,13 +61,13 @@ def conductor_cuts(grid):
     is_normal, _ = region_type_flags(grid)
 
     edges, edge_fractions = [], []
-    for direction, parts in grid.edge_fractions["primal"].items():
+    for direction, parts in grid.conformal.edge_fractions["primal"].items():
         flat = flat_field_index(grid, "primal", "edge", direction, parts.index)
         edge, _, share, cut = _normal_share(grid, flat, parts.region, parts.fraction)
         edges.append(edge[cut])
         edge_fractions.append(share[cut])
 
-    parts = grid.face_fractions["primal"]
+    parts = grid.conformal.face_fractions["primal"]
     face, row_face, share, cut = _normal_share(
         grid, parts.face, parts.region, parts.fraction
     )
@@ -135,7 +135,7 @@ def thin_sheet_fill(grid):
     _, is_conductor = region_type_flags(grid)
     sigma = [0.0] + [
         material_values(grid.stl_materials[key])[2]
-        for key in list(grid.region_id_to_key.values())[1:]
+        for key in list(grid.conformal.region_id_to_key.values())[1:]
     ]
     # Per sheet: its solid ID and which solid IDs belong to it.
     ids = np.arange(len(sigma))
@@ -146,10 +146,10 @@ def thin_sheet_fill(grid):
     n_cells = (grid.Nx - 1, grid.Ny - 1, grid.Nz - 1)
     filled = np.full(n_cells, -1, dtype=np.int64)
     for region, in_sheet in sheets:
-        inside = in_sheet[grid.region_ids["primal"]]
+        inside = in_sheet[grid.conformal.region_ids["primal"]]
         cells = np.zeros(n_cells, dtype=bool)
         for direction in "xyz":
-            parts = grid.edge_fractions["primal"][direction]
+            parts = grid.conformal.edge_fractions["primal"][direction]
             start, end = edge_region_ids(grid, "primal", direction)
             pierced = np.zeros(start.shape, dtype=bool)
             has_part = in_sheet[parts.region] & (parts.fraction > 0.0)

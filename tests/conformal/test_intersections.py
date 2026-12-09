@@ -81,7 +81,7 @@ def test_convex_solid_normals(tmp_path, engine, name):
         for direction in "xyz":
             index, start, end = edges(grid, grid_type, direction)
             _, plane = exact_edge_shares(start, end, normals, offsets)
-            parts = grid.edge_fractions[grid_type][direction]
+            parts = grid.conformal.edge_fractions[grid_type][direction]
             shape = np.max(index, axis=0) + 1
             row_plane = plane[np.ravel_multi_index(parts.index.T, shape)]
             once = row_plane >= 0
@@ -106,7 +106,11 @@ def test_face_polygons(tmp_path, engine):
             side = np.any(corners @ normals.T - offsets > 0, axis=-1)
             crossed = np.flatnonzero(side.any(axis=1) & ~side.all(axis=1))
             split = face_polygons(
-                grid, grid_type, direction, index, grid.edge_intersections[grid_type]
+                grid,
+                grid_type,
+                direction,
+                index,
+                grid.conformal.edge_intersections[grid_type],
             )
             np.testing.assert_array_equal(np.sort(split["position"]), crossed)
             assert np.all(split["regions"] == [0, solid])
@@ -118,7 +122,7 @@ def test_face_polygons(tmp_path, engine):
                     assert area(polygon) == pytest.approx(fraction * face_area)
             flat = flat_field_index(grid, grid_type, "face", direction, index[crossed])
             n_listed += np.count_nonzero(flat >= 0)
-        assert len(np.unique(grid.face_fractions[grid_type].face)) == n_listed
+        assert len(np.unique(grid.conformal.face_fractions[grid_type].face)) == n_listed
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -143,7 +147,7 @@ def test_box_on_node_planes(tmp_path, engine):
         (np.linspace(0, 1, 9),) * 3,
         stl_method="voxelize_rectilinear",
     )
-    box = grid.region_key_to_id["box"]
+    box = grid.conformal.region_key_to_id["box"]
 
     def on_surface(points):
         # All points on one face plane of the box, within its extent.

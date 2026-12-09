@@ -25,7 +25,8 @@ ROD_R = 0.5 * R
 ROD_EPS = 2.0
 
 
-ENGINES = {"raytracing": dict(conformal_method="raytracing")}
+# conformal_options selecting each engine
+ENGINES = {"raytracing": {"method": "raytracing"}}
 
 
 def dual(c):
@@ -82,7 +83,7 @@ def conformal_grid(engine, solids, nodes, stl_method="legacy", **kwargs):
         geometry_mode="conformal",
         stl_method=stl_method,
         verbose=0,
-        **ENGINES[engine],
+        conformal_options=ENGINES[engine],
         **kwargs,
     )
 
@@ -120,9 +121,9 @@ def faces(grid, grid_type, direction):
 def edge_shares(grid, grid_type, direction, index, region):
     """Share of every edge in ``region`` according to the edge fractions;
     edges that are not listed lie in the region of their nodes."""
-    regions = grid.region_ids[grid_type]
+    regions = grid.conformal.region_ids[grid_type]
     share = (regions[tuple(index.T)] == region).astype(float)
-    parts = grid.edge_fractions[grid_type][direction]
+    parts = grid.conformal.edge_fractions[grid_type][direction]
     shape = np.max(index, axis=0) + 1
     position = np.ravel_multi_index(index.T, shape)
     rows = np.ravel_multi_index(parts.index.T, shape)
@@ -145,14 +146,14 @@ def face_shares(grid, grid_type, direction, index, region):
     axis = "xyz".index(direction)
     unit = np.eye(3, dtype=int)
     a, b = unit[(axis + 1) % 3], unit[(axis + 2) % 3]
-    regions = grid.region_ids[grid_type]
+    regions = grid.conformal.region_ids[grid_type]
     corner_regions = np.stack(
         [regions[tuple((index + shift).T)] for shift in (0 * a, a, a + b, b)], axis=1
     )
     share = (corner_regions[:, 0] == region).astype(float)
     share[np.any(corner_regions != corner_regions[:, :1], axis=1)] = -1.0
     flat = flat_field_index(grid, grid_type, "face", direction, index)
-    parts = grid.face_fractions[grid_type]
+    parts = grid.conformal.face_fractions[grid_type]
     listed = np.isin(flat, parts.face)
     mine = dict(zip(parts.face[parts.region == region].tolist(),
                     parts.fraction[parts.region == region].tolist()))  # fmt: skip
@@ -237,7 +238,7 @@ def convex_grid(name, folder, engine):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # edges past the octahedron tips
         grid = conformal_grid(engine, {"solid": path}, nodes)
-    return grid, grid.region_key_to_id["solid"], normals, offsets
+    return grid, grid.conformal.region_key_to_id["solid"], normals, offsets
 
 
 def passes_through(start, end, normals, offsets, exact):
@@ -256,9 +257,6 @@ def pillbox_grid(stls, geometry_mode, rod=False, n_cells=20, **kwargs):
     solids = ("cavity", "rod") if rod else ("cavity",)
     materials = {"cavity": [1.0, 1.0, 0.0], "rod": [ROD_EPS, 1.0, 0.0]}
     h = 1.1 * R
-    conformal = {}
-    if geometry_mode == "conformal":
-        conformal = dict(conformal_stabilization="area_floor")
     return GridFIT3D(
         -h,
         h,
@@ -275,7 +273,6 @@ def pillbox_grid(stls, geometry_mode, rod=False, n_cells=20, **kwargs):
         geometry_mode=geometry_mode,
         bg_material="pec",
         verbose=0,
-        **conformal,
         **kwargs,
     )
 

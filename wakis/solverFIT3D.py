@@ -238,21 +238,14 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                     "different values; set it on the grid only."
                 )
             # The conformal cuts were traced with the grid's background type.
-            grid_type = grid.region_material_types[0]
-            if grid.geometry_mode == "conformal" and (grid_type == "pec") != bool(
-                np.isinf(material_values(bg)[0])
-            ):
-                raise ValueError(
-                    f"The conformal grid traced its cuts with a {grid_type!r} "
-                    f"background, but SolverFIT3D got bg={bg!r}. Set the "
-                    "background on the grid: GridFIT3D(bg_material=...)."
-                )
-
-        # Small-cut-cell treatment chosen in GridFIT3D (area floor case).
-        self.conformal_area_floor = grid.conformal_area_floor
-        self.conformal_min_edge_fraction = grid.conformal_min_edge_fraction
-
-        self.region_material_types = self.grid.region_material_types
+            if grid.conformal is not None:
+                grid_type = grid.conformal.region_material_types[0]
+                if (grid_type == "pec") != bool(np.isinf(material_values(bg)[0])):
+                    raise ValueError(
+                        f"The conformal grid traced its cuts with a {grid_type!r} "
+                        f"background, but SolverFIT3D got bg={bg!r}. Set the "
+                        "background on the grid: GridFIT3D(bg_material=...)."
+                    )
 
         self.Nx = self.grid.Nx
         self.Ny = self.grid.Ny
@@ -273,8 +266,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
 
         # The cut-cell data exists once the grid has traced its STL solids.
         conformal = (
-            self.grid.geometry_mode == "conformal"
-            and "primal" in self.grid.edge_fractions
+            self.grid.conformal is not None
+            and "primal" in self.grid.conformal.edge_fractions
         )
         if use_stl and conformal:
             # From here on, self.L and self.iA are the cut primal metrics.
@@ -292,7 +285,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             keep = ~np.isin(face, filled_faces)
             face, face_fraction = face[keep], face_fraction[keep]
             face_fraction, floored = area_floor(
-                face_fraction, self.conformal_area_floor
+                face_fraction, self.grid.conformal.area_floor
             )
             self.L, self.iA = cut_metrics(
                 self.grid, self.L, self.iA, edge, edge_fraction, face, face_fraction
@@ -302,7 +295,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
                 face_fraction, self.grid.comm if self.grid.use_mpi else None
             )
             self._small_cut_edges = select_small_edges(
-                edge, edge_fraction, self.conformal_min_edge_fraction
+                edge, edge_fraction, self.grid.conformal.min_edge_fraction
             )
             self.n_area_floored = len(self.area_floored_faces)
 
@@ -833,6 +826,7 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         self.stl_materials = self.grid.stl_materials
         self.stl_colors = self.grid.stl_colors
 
+        conformal = self.grid.conformal
         for key in self.stl_solids.keys():
             eps = self.stl_materials[key][0] * eps_0
             sigma = self.stl_materials[key][2]
@@ -840,7 +834,8 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             # PEC walls are conductors in the volumetric assignment: their
             # DOFs are eliminated, so their conductivity never enters the
             # field update.
-            if self.region_material_types[self.grid.region_key_to_id[key]] != "normal":
+            region_id = conformal.region_key_to_id[key]
+            if conformal.region_material_types[region_id] != "normal":
                 continue
 
             if sigma > 0.0:

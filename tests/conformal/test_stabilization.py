@@ -64,7 +64,9 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     part in the cavity is shorter than conformal_min_edge_fraction (default:
     the floor, 0.1), and their electric DOFs are removed (ieps = 0)."""
     stl_file = tmp_path / "cav.stl"
-    exact = pec_solver(slanted_box_grid(stl_file, conformal_stabilization=None))
+    exact = pec_solver(
+        slanted_box_grid(stl_file, conformal_options={"stabilization": None})
+    )
     floored = pec_solver(slanted_box_grid(stl_file))  # area floor by default
     result_exact = stable_timestep(exact, verbose=False)
     result = stable_timestep(floored, verbose=False)
@@ -85,7 +87,7 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     full = np.concatenate(full)
     share = floored.L.toarray() / np.where(full > 0, full, np.inf)
     cut = (share > 0) & (share < 1)
-    small = np.flatnonzero(cut & (share < grid.conformal_min_edge_fraction))
+    small = np.flatnonzero(cut & (share < grid.conformal.min_edge_fraction))
     assert len(small) > 0
     np.testing.assert_array_equal(np.sort(floored.eliminated_edges), small)
     assert np.all(floored.ieps.toarray()[small] == 0)
@@ -94,29 +96,36 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
 def test_stabilization_options():
     """Valid stabilization settings are stored; invalid ones are rejected."""
 
-    def unit_grid(**kwargs):
-        return GridFIT3D(0, 1, 0, 1, 0, 1, 3, 3, 3, verbose=0, **kwargs)
+    def unit_grid(options=None, geometry_mode="conformal"):
+        return GridFIT3D(
+            0, 1, 0, 1, 0, 1, 3, 3, 3, verbose=0,
+            geometry_mode=geometry_mode, conformal_options=options,
+        )  # fmt: skip
 
     grid = unit_grid()  # area floor by default
-    assert grid.conformal_stabilization == "area_floor"
-    assert grid.conformal_area_floor == pytest.approx(0.1)
-    assert grid.conformal_min_edge_fraction == pytest.approx(0.1)
-    assert unit_grid(conformal_stabilization=None).conformal_stabilization == "none"
+    assert grid.conformal.options == {
+        "method": "raytracing",
+        "stabilization": "area_floor",
+        "area_floor": pytest.approx(0.1),
+        "min_edge_fraction": pytest.approx(0.1),
+    }
+    assert unit_grid({"stabilization": None}).conformal.stabilization == "none"
 
     # Conformal settings are logged for reproducibility, staircase logs unchanged.
-    conformal = unit_grid(
-        geometry_mode="conformal", conformal_stabilization="area_floor"
-    )
-    assert conformal.logger.grid["geometry_mode"] == "conformal"
-    assert conformal.logger.grid["conformal_area_floor"] == pytest.approx(0.1)
-    assert conformal.logger.grid["conformal_method"] == "raytracing"
-    assert "geometry_mode" not in grid.logger.grid
+    assert grid.logger.grid["geometry_mode"] == "conformal"
+    assert grid.logger.grid["conformal_options"] == grid.conformal.options
+    staircase = unit_grid(geometry_mode="staircase")
+    assert staircase.conformal is None
+    assert "geometry_mode" not in staircase.logger.grid
 
     for invalid in (
-        dict(conformal_stabilization="snapping"),
-        dict(conformal_stabilization="area_floor", conformal_stabilization_fraction=0),
-        dict(conformal_stabilization="area_floor", conformal_min_edge_fraction=0.5),
-        dict(conformal_method="unknown"),
+        {"stabilization": "snapping"},
+        {"area_floor": 0},
+        {"min_edge_fraction": 0.5},
+        {"method": "unknown"},
+        {"floor": 0.1},  # unknown key
     ):
         with pytest.raises(ValueError):
-            unit_grid(**invalid)
+            unit_grid(invalid)
+    with pytest.raises(ValueError, match="requires geometry_mode"):
+        unit_grid({"area_floor": 0.2}, geometry_mode="staircase")

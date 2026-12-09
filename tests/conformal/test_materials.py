@@ -50,7 +50,7 @@ def test_thin_layer_inside_edge(tmp_path):
             stl_method="legacy",
             verbose=0,
         )
-    assert not grid.region_ids["primal"].any()
+    assert not grid.conformal.region_ids["primal"].any()
     solver = SolverFIT3D(grid, use_stl=True, verbose=0)
     eps = 1.0 / (solver.ieps.to_matrix("x")[:-1, 1:-1, 1:-1] * epsilon_0)
     expected = np.ones_like(eps)
@@ -87,7 +87,7 @@ def test_thin_sheet_fill(tmp_path, angle, material):
             geometry_mode="conformal",
             verbose=0,
         )
-    assert grid.region_ids["primal"].any() == bool(angle)
+    assert grid.conformal.region_ids["primal"].any() == bool(angle)
     solver = SolverFIT3D(
         grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=True, verbose=0
     )
