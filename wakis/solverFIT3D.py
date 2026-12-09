@@ -14,8 +14,9 @@ from scipy.sparse import csc_matrix as sparse_mat
 from scipy.sparse import diags, hstack, vstack
 
 from .boundaries import BCsMixin
+from .conformal.intersections import region_type_flags
 from .conformal.materials import conformal_materials, region_material_table
-from .conformal.metrics import conductor_cuts, cut_metrics, thin_conductor_fill
+from .conformal.metrics import conductor_cuts, cut_metrics, thin_sheet_fill
 from .conformal.stabilization import (
     area_floor,
     eliminate_small_edges,
@@ -268,11 +269,15 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
         if use_stl and conformal:
             # From here on, self.L and self.iA are the cut primal metrics.
             edge, edge_fraction, face, face_fraction, _ = conductor_cuts(self.grid)
-            # Cells around conductor sheets thinner than a cell are filled
-            # (eliminated in _apply_stl_materials_conformal); their cut
-            # faces would otherwise still lower the stable time step.
-            self.filled_edges, filled_faces = thin_conductor_fill(self.grid)
-            keep = ~np.isin(edge, self.filled_edges)
+            # Cells around conducting sheets thinner than a cell are filled
+            # (materials set in _apply_stl_materials_conformal); the cut
+            # faces of PEC-filled cells would otherwise still lower the
+            # stable time step.
+            self.filled_edges, self.filled_regions, filled_faces = thin_sheet_fill(
+                self.grid
+            )
+            pec = region_type_flags(self.grid)[1][self.filled_regions]
+            keep = ~np.isin(edge, self.filled_edges[pec])
             edge, edge_fraction = edge[keep], edge_fraction[keep]
             keep = ~np.isin(face, filled_faces)
             face, face_fraction = face[keep], face_fraction[keep]
@@ -975,13 +980,19 @@ class SolverFIT3D(PlotMixin, RoutinesMixin, BCsMixin):
             )
             setattr(self.sigma, f"field_{direction}", materials["sigma"][direction])
 
-        # Edges of the cells filled at thin conductor sheets
-        # (conformal.metrics.thin_conductor_fill) lie inside the conductor.
-        self.ieps.array[self.filled_edges] = 0.0
+        # Edges of the cells filled at thin conducting sheets
+        # (conformal.metrics.thin_sheet_fill) take the sheet material; PEC
+        # (eps_r = inf) eliminates them.
+        eps_r = self.region_material_properties["eps_r"][self.filled_regions]
+        self.ieps.array[self.filled_edges] = 1.0 / (eps_r * eps_0)
+        normal = np.isfinite(eps_r)
+        self.sigma.array[self.filled_edges[normal]] = self.region_material_properties[
+            "sigma"
+        ][self.filled_regions[normal]]
         if self.verbose and len(self.filled_edges):
             print(
-                f"    * {len(self.filled_edges)} edges filled with conductor at "
-                "conductor features thinner than a cell."
+                f"    * {len(self.filled_edges)} edges filled at conducting "
+                "sheets thinner than a cell."
             )
 
         self.eliminated_edges = eliminate_small_edges(self.ieps, self._small_cut_edges)

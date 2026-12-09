@@ -137,8 +137,11 @@ class GridFIT3D(PlotMixin):
         stl_colors : str, list, dict, or None, optional
             Color(s) for STL solids. If None, assigned automatically.
         stl_tol : float, optional
-            Relative tolerance (fraction of an edge) with which the conformal
-            ray tracing snaps STL crossings to grid nodes. Default is 1e-3.
+            Relative tolerance (fraction of an edge) of the conformal ray
+            tracing: STL crossings this close to a grid node are snapped to
+            it, and crossings this close to each other count as one point
+            (e.g. a grid line through a shared triangle edge), so layers
+            thinner than it drop out. Default is 1e-3.
         stl_method : str, optional
             "auto" (default) uses "voxelize_rectilinear" on uniform grids
             and "legacy" (signed distance) on nonuniform grids. Both sample
@@ -165,7 +168,10 @@ class GridFIT3D(PlotMixin):
             PEC wall in conformal mode.
         conformal_stabilization : {None, "area_floor"}, optional
             Treatment of small cut cells at PEC walls in conformal mode,
-            which otherwise limit the stable time step. Default is None.
+            which otherwise limit the stable time step. Default is
+            ``"area_floor"``; None keeps the exact cut areas, at the cost of a
+            time step that can become very small (the solver multiplies it by
+            sqrt(a_min), see ``SolverFIT3D``).
 
             ``"area_floor"``: the geometry is kept. In the time-stepping
             metric, primal faces cut by a conductor use at least

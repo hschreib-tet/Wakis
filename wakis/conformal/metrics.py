@@ -17,6 +17,7 @@ import itertools
 import numpy as np
 
 from ..field import Field
+from ..materials import material_values
 from .intersections import (
     edge_region_ids,
     flat_field_index,
@@ -97,24 +98,26 @@ def _touching_cells(mask, n_cells):
     return cells
 
 
-def thin_conductor_fill(grid):
+def thin_sheet_fill(grid):
     """
-    Cells filled with conductor at PEC features thinner than a cell.
+    Cells filled at conducting sheets thinner than a cell.
 
     One E DOF per edge cannot resolve both sides of a sheet thinner than
-    the cell, and the cut metric keeps the normal share of an edge on both
-    sides of it, so the sheet would be electrically transparent. The cells
-    touching such a sheet are filled instead: all their edges become
-    conductor and their faces are no longer cut. Like a staircase fill,
-    this closes the sheet but may extend it by up to one cell. Filled are
+    the cell: the cut metric (PEC) or the material average (normal
+    material) keeps the outside share of an edge on both sides of it, so
+    the sheet would be electrically transparent. The cells touching such a
+    sheet are filled with its material instead. Like a staircase fill, this
+    closes the sheet but may extend it by up to one cell. Sheets of PEC
+    (together) and of each normal material with a conductivity (separately)
+    are filled; dielectric sheets keep their averaged material. Filled are
     the cells
 
-    - around a primal edge with a conductor part whose end nodes both lie
-      outside the conductors (the edge pierces the sheet);
-    - around a conductor node whose neighbours on both sides along an axis
-      lie outside (the node lies inside the sheet) and which has an outside
+    - around a primal edge with a part in the sheet whose end nodes both lie
+      outside it (the edge pierces the sheet);
+    - around a sheet node whose neighbours on both sides along an axis lie
+      outside (the node lies inside the sheet) and which has an outside
       neighbour along another axis. In a sheet along a node plane the
-      in-plane edges are conductor and close it; in a tilted, curved or
+      in-plane edges lie in the sheet and close it; in a tilted, curved or
       narrow sheet the edges at the node would leak.
 
     Slots narrower than a cell (e.g. between RF fingers) are not resolved:
@@ -123,41 +126,59 @@ def thin_conductor_fill(grid):
 
     Returns
     -------
-    edge, face : ndarray of int64
-        Sorted flat field indices of the edges and faces of the filled
-        cells.
+    edge, region : ndarray of int64
+        Sorted flat field indices of the edges of the filled cells and the
+        solid ID whose material they take (PEC wins where fills meet).
+    face : ndarray of int64
+        Sorted flat field indices of the faces of the PEC-filled cells.
     """
     _, is_conductor = region_type_flags(grid)
-    n_cells = (grid.Nx - 1, grid.Ny - 1, grid.Nz - 1)
-    filled = np.zeros(n_cells, dtype=bool)
-
-    for direction in "xyz":
-        parts = grid.edge_fractions["primal"][direction]
-        start, end = edge_region_ids(grid, "primal", direction)
-        pierced = np.zeros(start.shape, dtype=bool)
-        has_conductor = is_conductor[parts.region] & (parts.fraction > 0.0)
-        pierced[tuple(parts.index[has_conductor].T)] = True
-        pierced &= ~is_conductor[start] & ~is_conductor[end]
-        filled |= _touching_cells(pierced, n_cells)
-
-    # Outside the domain counts as conductor: no outside neighbours there.
-    conductor = np.pad(is_conductor[grid.region_ids["primal"]], 1, constant_values=True)
-    outside = [
-        [~np.roll(conductor, s, a)[1:-1, 1:-1, 1:-1] for s in (1, -1)] for a in range(3)
+    sigma = [0.0] + [
+        material_values(grid.stl_materials[key])[2]
+        for key in list(grid.region_id_to_key.values())[1:]
     ]
-    sheet_node = conductor[1:-1, 1:-1, 1:-1] & np.any(
-        [
-            outside[a][0]
-            & outside[a][1]
-            & np.any([outside[b] for b in range(3) if b != a], axis=(0, 1))
-            for a in range(3)
-        ],
-        axis=0,
-    )
-    filled |= _touching_cells(sheet_node, n_cells)
+    # Per sheet: its solid ID and which solid IDs belong to it.
+    ids = np.arange(len(sigma))
+    sheets = [(r, ids == r) for r in ids[1:] if not is_conductor[r] and sigma[r] > 0.0]
+    if is_conductor.any():  # last: PEC wins
+        sheets.append((np.flatnonzero(is_conductor)[0], is_conductor))
 
-    cells = np.argwhere(filled)
-    edges, faces = [], []
+    n_cells = (grid.Nx - 1, grid.Ny - 1, grid.Nz - 1)
+    filled = np.full(n_cells, -1, dtype=np.int64)
+    for region, in_sheet in sheets:
+        inside = in_sheet[grid.region_ids["primal"]]
+        cells = np.zeros(n_cells, dtype=bool)
+        for direction in "xyz":
+            parts = grid.edge_fractions["primal"][direction]
+            start, end = edge_region_ids(grid, "primal", direction)
+            pierced = np.zeros(start.shape, dtype=bool)
+            has_part = in_sheet[parts.region] & (parts.fraction > 0.0)
+            pierced[tuple(parts.index[has_part].T)] = True
+            pierced &= ~in_sheet[start] & ~in_sheet[end]
+            cells |= _touching_cells(pierced, n_cells)
+
+        # Outside the domain counts as sheet: no outside neighbours there.
+        padded = np.pad(inside, 1, constant_values=True)
+        outside = [
+            [~np.roll(padded, s, a)[1:-1, 1:-1, 1:-1] for s in (1, -1)]
+            for a in range(3)
+        ]
+        sheet_node = inside & np.any(
+            [
+                outside[a][0]
+                & outside[a][1]
+                & np.any([outside[b] for b in range(3) if b != a], axis=(0, 1))
+                for a in range(3)
+            ],
+            axis=0,
+        )
+        cells |= _touching_cells(sheet_node, n_cells)
+        filled[cells] = region
+
+    cells = np.argwhere(filled >= 0)
+    cell_region = filled[tuple(cells.T)]
+    edges, regions, faces = [], [], []
+    pec_cells = cells[is_conductor[cell_region]]
     for axis, direction in enumerate("xyz"):
         across = [b for b in range(3) if b != axis]
         for shift in itertools.product((0, 1), repeat=2):
@@ -166,13 +187,20 @@ def thin_conductor_fill(grid):
             edges.append(
                 flat_field_index(grid, "primal", "edge", direction, cells + offset)
             )
+            regions.append(cell_region)
         for shift in (0, 1):
             offset = np.zeros(3, dtype=np.int64)
             offset[axis] = shift
             faces.append(
-                flat_field_index(grid, "primal", "face", direction, cells + offset)
+                flat_field_index(grid, "primal", "face", direction, pec_cells + offset)
             )
-    return np.unique(np.concatenate(edges)), np.unique(np.concatenate(faces))
+    edge, region = np.concatenate(edges), np.concatenate(regions)
+    # Per edge the last row after sorting by edge and PEC flag: PEC wins.
+    order = np.lexsort((is_conductor[region], edge))
+    edge, region = edge[order], region[order]
+    last = np.ones(len(edge), dtype=bool)
+    last[:-1] = edge[1:] != edge[:-1]
+    return edge[last], region[last], np.unique(np.concatenate(faces))
 
 
 def cut_metrics(grid, L, iA, edge, edge_fraction, face, face_fraction):

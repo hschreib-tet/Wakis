@@ -62,14 +62,17 @@ def test_thin_layer_inside_edge(tmp_path):
         np.testing.assert_allclose(eps, 1.0)
 
 
+@pytest.mark.parametrize("material", ["pec", "copper"])
 @pytest.mark.parametrize("angle", [0, 40])
-def test_thin_conductor_fill(tmp_path, angle):
-    """A PEC plate of 30% of a cell spans the cross-section of a PEC box,
-    either between the node planes x = 0.4 and 0.5 (every node in vacuum)
-    or tilted about z (nodes inside the plate). One E DOF per edge cannot
-    resolve the plate, so the cells around it are filled with PEC and the
-    plate closes the box: a field started on one side never reaches the
-    other side (without the fill the plate is transparent)."""
+def test_thin_sheet_fill(tmp_path, angle, material):
+    """A conducting plate of 30% of a cell spans the cross-section of a PEC
+    box, either between the node planes x = 0.4 and 0.5 (every node in
+    vacuum) or tilted about z (nodes inside the plate). One E DOF per edge
+    cannot resolve the plate, so the cells around it are filled with its
+    material and the plate closes the box: a field started on one side
+    does not reach the other side (without the fill the plate is
+    transparent). PEC blocks it exactly; copper (skin depth far below the
+    cell) to round-off."""
     centre = np.array([0.435, 0.5, 0.5])  # inside the cell [0.4, 0.5]
     plate = pv.Box(bounds=(-0.015, 0.015, -2, 2, -2, 2)).rotate_z(angle)
     plate.translate(centre).triangulate().save(tmp_path / "plate.stl")
@@ -80,7 +83,7 @@ def test_thin_conductor_fill(tmp_path, angle):
             11,
             11,
             stl_solids={"plate": str(tmp_path / "plate.stl")},
-            stl_materials={"plate": "pec"},
+            stl_materials={"plate": material},
             geometry_mode="conformal",
             verbose=0,
         )
@@ -101,11 +104,11 @@ def test_thin_conductor_fill(tmp_path, angle):
     left = (distance < -0.15) & (solver.ieps.toarray() != 0)
     rng = np.random.default_rng(0)
     solver.E.fromarray(rng.standard_normal(3 * solver.N) * left)
-    for _ in range(200):
+    for _ in range(int(6.0 / (c * solver.dt))):  # light travels 6 box lengths
         solver.one_step()
     E = solver.E.toarray()
     assert np.abs(E[left]).max() > 0.1
-    assert not E[distance > 0.15].any()
+    assert np.abs(E[distance > 0.15]).max() < 1e-10
 
 
 def test_lossy_interface_on_node_plane(tmp_path):

@@ -49,7 +49,6 @@ def _trace_grid_line(
     direction,
     transverse_index,
     surfaces,
-    alpha_tolerance=1e-8,
 ):
     """
     Trace one complete primal or dual grid line through all STL surfaces.
@@ -98,9 +97,7 @@ def _trace_grid_line(
         alpha = (coordinate - start) / (
             axis_coordinates[np.maximum(edge, 0) + 1] - start
         )
-        inside = (
-            (edge >= 0) & (alpha >= -alpha_tolerance) & (alpha <= 1.0 + alpha_tolerance)
-        )
+        inside = (edge >= 0) & (alpha >= -grid.stl_tol) & (alpha <= 1.0 + grid.stl_tol)
 
         for n in np.nonzero(inside)[0]:
             edge_alphas = [(int(edge[n]), float(np.clip(alpha[n], 0.0, 1.0)))]
@@ -124,13 +121,15 @@ def _trace_grid_line(
     return edge_hits
 
 
-def _group_crossings(hits, axis, node_tolerance, alpha_tolerance=1e-8):
+def _group_crossings(hits, axis, node_tolerance):
     """
     Group the STL hits of one edge by position and keep the crossings.
 
-    Hits within ``alpha_tolerance`` belong to one geometric point (a
-    line through a shared triangle edge or vertex, or coincident
-    surfaces of different solids). A surface crosses the edge there if
+    Hits within ``node_tolerance`` (the STL tolerance, a fraction of the
+    edge) belong to one geometric point: a line through a shared triangle
+    edge or vertex, whose hits differ by the rounding of the
+    single-precision STL vertices, or coincident surfaces of different
+    solids. A layer thinner than the tolerance therefore drops out. A surface crosses the edge there if
     its facet normals have a component along the edge, all with the same
     sign. Hits of a surface lying in the line (no component) or touching
     it (both signs: the line enters and leaves at the same point, e.g.
@@ -152,7 +151,7 @@ def _group_crossings(hits, axis, node_tolerance, alpha_tolerance=1e-8):
 
     for hit in hits[1:]:
         reference = np.mean([position(grouped) for grouped in groups[-1]])
-        if abs(position(hit) - reference) <= alpha_tolerance:
+        if abs(position(hit) - reference) <= node_tolerance:
             groups[-1].append(hit)
         else:
             groups.append([hit])
@@ -338,7 +337,7 @@ def _load_stl_surfaces(grid):
     return surfaces, facet_planes
 
 
-def _resolve_edge(grid, hits, axis, start, end, start_inside, planar, alpha_tolerance):
+def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
     """
     Reduce the STL hits of one edge to its represented crossing.
 
@@ -358,9 +357,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar, alpha_tole
     thin_feature, inconsistent : bool
         Diagnostics of the edge.
     """
-    crossing_groups = _group_crossings(
-        hits, axis, grid.stl_tol, alpha_tolerance=alpha_tolerance
-    )
+    crossing_groups = _group_crossings(hits, axis, grid.stl_tol)
     if not crossing_groups:
         return None, [], False, False
 
@@ -446,7 +443,7 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar, alpha_tole
     return crossing, parts, thin_feature, not consistent
 
 
-def _trace_edges(grid, grid_type, direction, surfaces, facet_planes, alpha_tolerance):
+def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     """
     Trace the grid lines of one direction and resolve their edges.
 
@@ -490,9 +487,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes, alpha_toler
     part_records = {"index": [], "region": [], "fraction": [], "normal": []}
     diagnostics = {"thin_feature": [], "inconsistent": []}
     for line in lines:
-        line_hits = _trace_grid_line(
-            grid, grid_type, direction, line, surfaces, alpha_tolerance=alpha_tolerance
-        )
+        line_hits = _trace_grid_line(grid, grid_type, direction, line, surfaces)
         if not line_hits:
             continue
 
@@ -532,7 +527,6 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes, alpha_toler
                 int(end_regions[edge_index]),
                 start_inside,
                 planar,
-                alpha_tolerance,
             )
             if thin:
                 diagnostics["thin_feature"].append(edge_index)
@@ -603,7 +597,6 @@ def trace_intersections(grid):
         Per grid type and direction, ``thin_feature`` and ``inconsistent``
         edges as geometry indices (n, 3).
     """
-    alpha_tolerance = 1e-8
     surfaces, facet_planes = _load_stl_surfaces(grid)
     edge_fractions, edge_intersections, diagnostics = {}, {}, {}
     for grid_type in ("primal", "dual"):
@@ -614,7 +607,5 @@ def trace_intersections(grid):
                 edge_intersections[grid_type][direction],
                 edge_fractions[grid_type][direction],
                 diagnostics[grid_type][direction],
-            ) = _trace_edges(
-                grid, grid_type, direction, surfaces, facet_planes, alpha_tolerance
-            )
+            ) = _trace_edges(grid, grid_type, direction, surfaces, facet_planes)
     return edge_fractions, edge_intersections, diagnostics
