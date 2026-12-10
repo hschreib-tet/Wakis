@@ -17,6 +17,7 @@ from wakis.conformal.intersections import (
     edge_diagnostic_masks,
     flat_field_index,
 )
+from wakis.conformal.plotting import _mesh_slice_data
 
 
 def test_coincident_wall(tmp_path):
@@ -163,6 +164,9 @@ def test_background_gap_between_solids(tmp_path, capsys, separate):
     closed = grid.conformal.diagnostics["primal"]["x"]["closed_gap"]
     solver = SolverFIT3D(grid, use_stl=True, verbose=0)
     across = solver.ieps.to_matrix("x")[4, 1:-1, 1:-1]  # x-edges [0.4, 0.5]
+    # The mesh plot marks the closed edges of the plane z = 0.5.
+    markers = _mesh_slice_data(solver, "primal", "z", 5, "eps", [])["diagnostics"]
+    assert len(markers["closed_gap"]) == np.sum(closed[:, 2] == 5)
     if separate:
         assert "gap is closed" in message and len(closed) > 0
         assert np.all(across > 0)

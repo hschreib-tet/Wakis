@@ -108,9 +108,9 @@ def test_plot_mesh_materials_diagnostics(tmp_path, capsys):
     solver = SolverFIT3D(grid, use_stl=True, bg="pec", verbose=0)
 
     for grid_type, normal, index, expected in (
-        ("primal", "y", 5, {"thin_feature": 5, "inconsistent": 2}),
-        ("dual", "z", 6, {"thin_feature": 25, "inconsistent": 0}),
-        ("primal", "z", 2, {"thin_feature": 0, "inconsistent": 3}),
+        ("primal", "y", 5, {"thin_feature": 5, "inconsistent": 2, "closed_gap": 0}),
+        ("dual", "z", 6, {"thin_feature": 25, "inconsistent": 0, "closed_gap": 0}),
+        ("primal", "z", 2, {"thin_feature": 0, "inconsistent": 3, "closed_gap": 0}),
     ):
         data = _mesh_slice_data(solver, grid_type, normal, index, "eps", [])
         counts = {key: len(points) for key, points in data["diagnostics"].items()}

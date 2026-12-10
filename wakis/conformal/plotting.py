@@ -17,12 +17,7 @@ import numpy as np
 from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
-from .intersections import (
-    face_polygons,
-    flat_field_index,
-    node_coordinates,
-    region_type_flags,
-)
+from .intersections import node_coordinates
 
 
 def plot_mesh_materials(
@@ -168,6 +163,11 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
     # The cut-cell metrics only exist when the solver applies the STL
     # materials (use_stl=True); otherwise show the uncut mesh.
     conformal = grid.geometry_mode == "conformal" and solver.use_stl
+    geometry = (
+        grid.conformal.mesh_slice(grid, grid_type, normal, index)
+        if conformal
+        else {"diagnostics": {}}
+    )
     empty_polygons = np.empty((0, 6, 2))
     material_polygons, pec_polygons = empty_polygons, empty_polygons
     polygon_values = np.empty(0)
@@ -181,53 +181,20 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
         # No active edge around the face: no circulation of E drives
         # this H DOF, the face is inside PEC.
         pec = ~live[a][:, :-1] & ~live[a][:, 1:] & ~live[b][:-1, :] & ~live[b][1:, :]
-        face = np.stack(
-            np.meshgrid(np.arange(len(ca) - 1), np.arange(len(cb) - 1), indexing="ij"),
-            axis=-1,
-        ).reshape(-1, 2)
-        face = np.insert(face, axis, index, axis=1)
-        flat = flat_field_index(grid, "primal", "face", normal, face)
         floored = np.zeros(values.shape, dtype=bool)
         unresolved = np.zeros(values.shape, dtype=bool)
         if conformal:
-            floored = np.isin(flat, grid.conformal.area_floored_faces).reshape(
-                values.shape
-            )
-            _, is_conductor = region_type_flags(grid)
-            conductor = is_conductor[plane(grid.conformal.region_ids["primal"])]
-            corners = np.stack(
-                [
-                    conductor[:-1, :-1],
-                    conductor[1:, :-1],
-                    conductor[1:, 1:],
-                    conductor[:-1, 1:],
-                ]
-            )
-            mixed = (corners.any(axis=0) & ~corners.all(axis=0)).ravel()
-            # Faces cut by a conductor wall and split in the contract:
-            # draw the part in the normal material and the conductor
-            # part separately.
-            listed = mixed & np.isin(flat, grid.conformal.face_fractions["primal"].face)
-            split = face_polygons(
-                grid,
-                "primal",
-                normal,
-                face[listed],
-                grid.conformal.edge_intersections["primal"],
-            )
-            normal_side = ~is_conductor[split["regions"]]
-            drawn = normal_side.any(axis=1)
-            cell = np.flatnonzero(listed)[split["position"]][drawn]
-            rows = np.arange(len(cell))
-            side = np.argmax(normal_side[drawn], axis=1)
-            vertices = split["vertices"][drawn][:, :, :, [ia, ib]]
-            resolved = np.zeros(mixed.shape, dtype=bool)
+            # Split faces cut by a conductor wall: draw the part in the
+            # normal material and the conductor part separately.
+            floored, conductor = geometry["floored"], geometry["conductor"]
+            cell = geometry["cell"]
+            resolved = np.zeros(geometry["mixed"].shape, dtype=bool)
             resolved[cell] = True
-            unresolved = (mixed & ~resolved).reshape(values.shape)
+            unresolved = (geometry["mixed"] & ~resolved).reshape(values.shape)
             # Faces inside PEC stay grey as a whole.
             shown = ~pec.ravel()[cell]
-            material_polygons = vertices[rows, side][shown]
-            pec_polygons = vertices[rows, 1 - side][shown]
+            material_polygons = geometry["material_polygons"][shown]
+            pec_polygons = geometry["pec_polygons"][shown]
             polygon_values = values.ravel()[cell[shown]]
             resolved[cell[~shown]] = False
             values = np.where(resolved.reshape(values.shape), np.nan, values)
@@ -245,13 +212,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
                 continue
             start = orient(conductor[:-1, :] if d == a else conductor[:, :-1])
             end = orient(conductor[1:, :] if d == a else conductor[:, 1:])
-            cuts = grid.conformal.edge_intersections["primal"][d]
-            on_plane = cuts.index[:, axis] == index
-            alpha = np.full(alive.shape, np.nan)
-            alpha[
-                cuts.index[on_plane, "xyz".index(d)],
-                cuts.index[on_plane, "xyz".index(other)],
-            ] = cuts.alpha[on_plane]
+            alpha = geometry["alpha"][d]
 
             full_pec = start & end
             eliminated = ~full_pec & ~alive  # removed entirely
@@ -305,16 +266,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
             values = np.array(plane(solver.sigma.to_matrix(normal), e_index))
             label = rf"$\sigma_{{{normal}}}$ [S/m]"
         values = np.where(pec, np.nan, values)
-        floored = np.zeros(pec.shape, dtype=bool)
-        if conformal:
-            N = solver.N
-            removed = grid.conformal.eliminated_edges
-            removed = removed[removed // N == axis] % N
-            edge = np.column_stack(
-                np.unravel_index(removed, (solver.Nx, solver.Ny, solver.Nz), order="F")
-            )
-            edge = edge[edge[:, axis] == e_index]
-            floored[edge[:, ia], edge[:, ib]] = True
+        floored = geometry.get("eliminated", np.zeros(pec.shape, dtype=bool))
         unresolved = np.zeros(pec.shape, dtype=bool)
         # Dual edges are never cut: draw them as full grid lines.
         segments["mesh"] += [
@@ -322,8 +274,6 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
             np.array([[(p, cb[0]), (p, cb[-1])] for p in ca]),
         ]
         log_scale = quantity == "sigma"
-
-    diagnostics = _mesh_slice_diagnostics(solver, grid_type, normal, index, conformal)
 
     stl_lines = []
     position = coords[axis][index]
@@ -349,7 +299,7 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
             for style, parts in segments.items()
         },
         "stl_lines": stl_lines,
-        "diagnostics": diagnostics,
+        "diagnostics": geometry["diagnostics"],
         "label": label,
         "log_scale": log_scale,
         "xlabel": f"{a} [m]",
@@ -357,60 +307,6 @@ def _mesh_slice_data(solver, grid_type, normal, index, quantity, surfaces):
         "limits": ((ca[0], ca[-1]), (cb[0], cb[-1])),
         "title": (f"{grid_type} mesh, {normal} = {position:.4g} m (index {index})"),
     }
-
-
-def _mesh_slice_diagnostics(solver, grid_type, normal, index, conformal):
-    """
-    Positions of edges flagged by the conformal geometry diagnostics.
-
-    Returns ``{"thin_feature": points, "inconsistent": points}`` with
-    (n, 2) arrays of in-plane coordinates. Marked are the midpoints of
-    the flagged in-plane edges of the shown grid and, on the dual grid,
-    the points where a flagged primal edge pierces the plane (its
-    midpoint). Staircase grids have no diagnostics.
-    """
-    empty = np.empty((0, 2))
-    grid = solver.grid
-    if not conformal or not grid.conformal.diagnostics:
-        return {"thin_feature": empty, "inconsistent": empty}
-    diagnostics = grid.conformal.diagnostics
-
-    axis = "xyz".index(normal)
-    a, b = (d for d in "xyz" if d != normal)
-    ia, ib = "xyz".index(a), "xyz".index(b)
-    coords = node_coordinates(grid, grid_type)
-    primal = node_coordinates(grid, "primal")
-
-    def points(edge, plane_index, coords, d):
-        # In-plane position of the edges (geometry indices) on the plane:
-        # their midpoint along d.
-        edge = edge[edge[:, axis] == plane_index]
-        point = []
-        for k in (ia, ib):
-            c = coords[k][edge[:, k]]
-            if "xyz"[k] == d:
-                c = 0.5 * (c + coords[k][edge[:, k] + 1])
-            point.append(c)
-        return np.column_stack(point)
-
-    result = {}
-    for key in ("thin_feature", "inconsistent"):
-        found = [
-            points(diagnostics[grid_type][d][key], index, coords, d) for d in (a, b)
-        ]
-        # Dual plane t[i] cuts the primal edges i-1 along the normal at
-        # their midpoints: these edges pierce the dual faces of the plane.
-        if grid_type == "dual":
-            found.append(
-                points(
-                    diagnostics["primal"][normal][key],
-                    index - 1,
-                    primal,
-                    normal,
-                )
-            )
-        result[key] = np.vstack(found)
-    return result
 
 
 def _draw_mesh_slice(
@@ -525,6 +421,7 @@ def _draw_mesh_slice(
                 marker="o", markerfacecolor="none", color="darkorange"
             ),
             "inconsistent": dict(marker="x", color="magenta"),
+            "closed_gap": dict(marker="s", markerfacecolor="none", color="deepskyblue"),
         }
         for key, points in data["diagnostics"].items():
             if not len(points):

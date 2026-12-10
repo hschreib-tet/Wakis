@@ -13,6 +13,8 @@ from scipy.constants import epsilon_0 as eps_0
 from scipy.constants import mu_0
 
 from .intersections import (
+    face_polygons,
+    flat_field_index,
     node_coordinates,
     region_type_flags,
     report_diagnostics,
@@ -268,6 +270,159 @@ class Conformal:
             self.filled_regions[normal]
         ]
         self.eliminated_edges = eliminate_small_edges(ieps, self.small_cut_edges)
+
+    def mesh_slice(self, grid, grid_type, normal, index):
+        """
+        Conformal geometry of one grid plane for ``plot_mesh_materials``, in
+        the in-plane directions (a, b) of the plane normal to ``normal``.
+
+        Parameters
+        ----------
+        grid : GridFIT3D
+            The grid of this conformal geometry.
+        grid_type : {"primal", "dual"}
+        normal : {"x", "y", "z"}
+        index : int
+            Node index of the plane along ``normal``.
+
+        Returns
+        -------
+        dict
+            ``diagnostics``: in-plane positions (n, 2) of the edges flagged by
+            the geometry diagnostics (``_slice_diagnostics``). On the dual
+            grid also ``eliminated`` (Na, Nb), the eliminated electric DOFs
+            along ``normal`` held by the plane. On the primal grid also:
+
+            - ``conductor`` (Na, Nb): nodes in a conductor;
+            - ``alpha``: per in-plane direction d, the crossing position of
+              the edges along d (NaN if not cut), the edge direction on axis 0;
+            - ``mixed`` (n_faces,): faces with conductor and other corners;
+            - ``cell``: flat face positions of the split mixed faces, with
+              their ``material_polygons`` and ``pec_polygons`` (n, 6, 2);
+            - ``floored`` (Na-1, Nb-1): faces raised to the area floor.
+        """
+        axis = "xyz".index(normal)
+        a, b = (d for d in "xyz" if d != normal)
+        ia, ib = "xyz".index(a), "xyz".index(b)
+        result = {
+            "diagnostics": self._slice_diagnostics(grid, grid_type, normal, index)
+        }
+
+        if grid_type == "dual":
+            # Dual plane t[i] holds the electric DOFs of the primal edges i-1.
+            shape = (grid.Nx, grid.Ny, grid.Nz)
+            N = np.prod(shape)
+            removed = self.eliminated_edges
+            removed = removed[removed // N == axis] % N
+            edge = np.column_stack(np.unravel_index(removed, shape, order="F"))
+            edge = edge[edge[:, axis] == index - 1]
+            eliminated = np.zeros((shape[ia], shape[ib]), dtype=bool)
+            eliminated[edge[:, ia], edge[:, ib]] = True
+            result["eliminated"] = eliminated
+            return result
+
+        coords = node_coordinates(grid, "primal")
+        ca, cb = coords[ia], coords[ib]
+        _, is_conductor = region_type_flags(grid)
+        conductor = is_conductor[np.take(self.region_ids["primal"], index, axis=axis)]
+        face = np.stack(
+            np.meshgrid(np.arange(len(ca) - 1), np.arange(len(cb) - 1), indexing="ij"),
+            axis=-1,
+        ).reshape(-1, 2)
+        face = np.insert(face, axis, index, axis=1)
+        flat = flat_field_index(grid, "primal", "face", normal, face)
+        floored = np.isin(flat, self.area_floored_faces).reshape(len(ca) - 1, -1)
+        corners = np.stack(
+            [
+                conductor[:-1, :-1],
+                conductor[1:, :-1],
+                conductor[1:, 1:],
+                conductor[:-1, 1:],
+            ]
+        )
+        mixed = (corners.any(axis=0) & ~corners.all(axis=0)).ravel()
+
+        # Faces cut by a conductor wall and split in the face fractions: the
+        # part in the normal material and the conductor part.
+        listed = mixed & np.isin(flat, self.face_fractions["primal"].face)
+        split = face_polygons(
+            grid, "primal", normal, face[listed], self.edge_intersections["primal"]
+        )
+        normal_side = ~is_conductor[split["regions"]]
+        drawn = normal_side.any(axis=1)
+        cell = np.flatnonzero(listed)[split["position"]][drawn]
+        rows = np.arange(len(cell))
+        side = np.argmax(normal_side[drawn], axis=1)
+        vertices = split["vertices"][drawn][:, :, :, [ia, ib]]
+
+        alpha = {}
+        for d, other in ((a, b), (b, a)):
+            i_d, i_other = "xyz".index(d), "xyz".index(other)
+            cuts = self.edge_intersections["primal"][d]
+            on_plane = cuts.index[:, axis] == index
+            alpha[d] = np.full((len(coords[i_d]) - 1, len(coords[i_other])), np.nan)
+            alpha[d][cuts.index[on_plane, i_d], cuts.index[on_plane, i_other]] = (
+                cuts.alpha[on_plane]
+            )
+
+        result.update(
+            conductor=conductor,
+            alpha=alpha,
+            mixed=mixed,
+            cell=cell,
+            material_polygons=vertices[rows, side],
+            pec_polygons=vertices[rows, 1 - side],
+            floored=floored,
+        )
+        return result
+
+    def _slice_diagnostics(self, grid, grid_type, normal, index):
+        """
+        In-plane positions of the edges flagged by the geometry diagnostics:
+        the midpoints of the flagged in-plane edges of the shown grid and, on
+        the dual grid, the points where a flagged primal edge pierces the
+        plane (its midpoint).
+        """
+        keys = ("thin_feature", "inconsistent", "closed_gap")
+        if not self.diagnostics:
+            return {key: np.empty((0, 2)) for key in keys}
+        axis = "xyz".index(normal)
+        a, b = (d for d in "xyz" if d != normal)
+        ia, ib = "xyz".index(a), "xyz".index(b)
+        coords = node_coordinates(grid, grid_type)
+        primal = node_coordinates(grid, "primal")
+
+        def points(edge, plane_index, coords, d):
+            # In-plane position of the edges (geometry indices) on the plane:
+            # their midpoint along d.
+            edge = edge[edge[:, axis] == plane_index]
+            point = []
+            for k in (ia, ib):
+                c = coords[k][edge[:, k]]
+                if "xyz"[k] == d:
+                    c = 0.5 * (c + coords[k][edge[:, k] + 1])
+                point.append(c)
+            return np.column_stack(point)
+
+        result = {}
+        for key in keys:
+            found = [
+                points(self.diagnostics[grid_type][d][key], index, coords, d)
+                for d in (a, b)
+            ]
+            # Dual plane t[i] cuts the primal edges i-1 along the normal at
+            # their midpoints: these edges pierce the dual faces of the plane.
+            if grid_type == "dual":
+                found.append(
+                    points(
+                        self.diagnostics["primal"][normal][key],
+                        index - 1,
+                        primal,
+                        normal,
+                    )
+                )
+            result[key] = np.vstack(found)
+        return result
 
     def save_to_h5(self, group):
         """Write the options and the node masks to an HDF5 group."""

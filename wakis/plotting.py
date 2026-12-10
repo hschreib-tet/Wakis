@@ -1641,13 +1641,14 @@ class PlotMixinSolver:
             Default True.
         show_diagnostics : bool, optional
             Mark edges flagged by the conformal geometry diagnostics (the
-            ones counted in the grid warning): orange circles for material
+            ones counted in the grid report): orange circles for material
             structure thinner than the mesh (``thin feature``), magenta
             crosses where STL crossings and point classification disagree
-            (``inconsistent``). Markers sit at the midpoints of the flagged
-            in-plane edges; on the dual grid also where a flagged primal
-            edge pierces a face. Legend entries give the counts in the
-            plane. Conformal grids only. Default True.
+            (``inconsistent``), blue squares for background gaps between two
+            solids that were closed (``closed gap``). Markers sit at the
+            midpoints of the flagged in-plane edges; on the dual grid also
+            where a flagged primal edge pierces a face. Legend entries give
+            the counts in the plane. Conformal grids only. Default True.
         cmap : str, optional
             Matplotlib colormap for the material values. Default 'viridis'.
         ax : matplotlib.axes.Axes or None, optional
