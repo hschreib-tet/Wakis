@@ -10,7 +10,7 @@ Cut primal metrics at PEC walls (``wakis.conformal.metrics``).
 import numpy as np
 import pytest
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.intersections import flat_field_index
 
 from .helpers import (
@@ -42,7 +42,7 @@ def test_cut_metrics_tilted_wall(tmp_path, engine):
         stl_method="legacy",
         verbose=0,
     )
-    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    solver = SolverTD(grid, use_stl=True, verbose=0)
     L, iA = solver.L.toarray(), solver.iA.toarray()
     for direction in "xyz":
         index, start, end = edges(grid, "primal", direction)

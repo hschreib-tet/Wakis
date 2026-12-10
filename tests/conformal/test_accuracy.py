@@ -15,7 +15,7 @@ from scipy.constants import c
 from scipy.optimize import brentq
 from scipy.special import j0, j1, jn_zeros, y0, y1
 
-from wakis import SolverFIT3D, WakeSolver
+from wakis import SolverTD, WakeSolver
 
 from .helpers import (
     ROD_EPS,
@@ -81,7 +81,7 @@ def _mode_errors(stls, tmp_dir, geometry_mode, rod=False, n_cells=20, use_gpu=Fa
         Ez_file=f"{tmp_dir}/Ez_{geometry_mode}_{rod}_{n_cells}.h5",
         verbose=0,
     )
-    solver = SolverFIT3D(
+    solver = SolverTD(
         grid,
         wake,
         bc_low=["pec"] * 3,

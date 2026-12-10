@@ -18,9 +18,9 @@ alone, so the engines are interchangeable.
 - ``stabilization``: small cut-cell treatment (area floor) and time step
 - ``materials``: effective materials at cut edges and faces
 - ``plotting``: mesh and material view of a grid plane
-  (``SolverFIT3D.plot_mesh_materials``)
+  (``SolverTD.plot_mesh_materials``)
 
-``GridFIT3D`` builds ``grid.conformal`` in conformal mode; ``SolverFIT3D``
+``GridFIT3D`` builds ``grid.conformal`` in conformal mode; ``SolverTD``
 applies the physics.
 """
 

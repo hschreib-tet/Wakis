@@ -5,14 +5,14 @@
 
 """
 Mesh and material view (``wakis.conformal.plotting``,
-``SolverFIT3D.plot_mesh_materials``).
+``SolverTD.plot_mesh_materials``).
 """
 
 import numpy as np
 import pytest
 import pyvista as pv
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.plotting import _mesh_slice_data
 
 from .helpers import (
@@ -105,7 +105,7 @@ def test_plot_mesh_materials_diagnostics(tmp_path, capsys):
     )
     output = capsys.readouterr().out
     assert "thinner than the mesh" in output and "disagree" in output
-    solver = SolverFIT3D(grid, use_stl=True, bg="pec", verbose=0)
+    solver = SolverTD(grid, use_stl=True, bg="pec", verbose=0)
 
     for grid_type, normal, index, expected in (
         ("primal", "y", 5, {"thin_feature": 5, "inconsistent": 2, "closed_gap": 0}),
@@ -130,7 +130,7 @@ def test_plot_mesh_materials_diagnostics(tmp_path, capsys):
     assert not any("thin feature" in t.get_text() for t in ax.get_legend().get_texts())
 
     # Without use_stl the solver has no cut-cell metrics: plain mesh, no markers.
-    plain = SolverFIT3D(grid, use_stl=False, bg="pec", verbose=0)
+    plain = SolverTD(grid, use_stl=False, bg="pec", verbose=0)
     data = _mesh_slice_data(plain, "dual", "z", 6, "eps", [])
     assert all(len(points) == 0 for points in data["diagnostics"].values())
     plain.plot_mesh_materials("primal", normal="z", ax=Figure().add_subplot())

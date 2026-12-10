@@ -12,7 +12,7 @@ import pytest
 import pyvista as pv
 from scipy.constants import c, epsilon_0
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.intersections import flat_field_index
 
 from .helpers import (
@@ -51,7 +51,7 @@ def test_thin_layer_inside_edge(tmp_path, capsys):
     )
     assert "thinner than the mesh" in capsys.readouterr().out
     assert not grid.conformal.region_ids["primal"].any()
-    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    solver = SolverTD(grid, use_stl=True, verbose=0)
     eps = 1.0 / (solver.ieps.to_matrix("x")[:-1, 1:-1, 1:-1] * epsilon_0)
     expected = np.ones_like(eps)
     # STL vertices are stored in single precision.
@@ -88,7 +88,7 @@ def test_thin_sheet_fill(tmp_path, capsys, angle, material):
     )
     assert "thinner than the mesh" in capsys.readouterr().out
     assert grid.conformal.region_ids["primal"].any() == bool(angle)
-    solver = SolverFIT3D(
+    solver = SolverTD(
         grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=True, verbose=0
     )
 
@@ -131,7 +131,7 @@ def test_lossy_interface_on_node_plane(tmp_path):
         geometry_mode="conformal",
         verbose=0,
     )
-    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    solver = SolverTD(grid, use_stl=True, verbose=0)
     sigma_z = solver.sigma.to_matrix("z")[10, 10, :-1]  # edges k = 0 ... 19
     expected = np.zeros(20)
     expected[3:17] = sigma  # z from -0.7 to 0.7
@@ -162,7 +162,7 @@ def test_wall_conductivity(pillbox_stls, rod_type):
         stl_method="legacy",
         verbose=0,
     )
-    solver = SolverFIT3D(grid, bg="pec", use_stl=True, verbose=0)
+    solver = SolverTD(grid, bg="pec", use_stl=True, verbose=0)
     assert solver.use_conductivity == (rod_type == "normal")
     if rod_type == "pec":
         h = np.array([np.min(solver.dx), np.min(solver.dy), np.min(solver.dz)])
@@ -179,7 +179,7 @@ def test_tilted_interface_tensor(tmp_path, engine):
     face (both from their exact shares in the solid) and n the plane
     normal. The z-edges are parallel to the plane: only eps_par."""
     grid, _, normals, offsets = convex_grid("tilted_plane", tmp_path, engine)
-    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    solver = SolverTD(grid, use_stl=True, verbose=0)
     eps = 1.0 / (solver.ieps.toarray() * epsilon_0)
     eps_r, normal = 4.0, normals[0] / np.linalg.norm(normals[0])
     N = solver.N

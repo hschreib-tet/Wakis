@@ -142,7 +142,7 @@ class GridFIT3D(PlotMixin):
             Enable verbose output on the terminal. Use `verbose=2` for more detail.
         bg_material : str or sequence, optional
             Background material around the STL solids: a key of the material
-            library or [eps_r, mu_r, sigma]. ``SolverFIT3D`` takes it from the
+            library or [eps_r, mu_r, sigma]. ``SolverTD`` takes it from the
             grid. Default None (vacuum in the solver, unless its ``bg`` is
             given); vacuum in conformal mode, where the cuts depend on it. As
             for the solids, eps_r = inf makes the background a PEC wall in

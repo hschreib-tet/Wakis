@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.intersections import (
     edge_diagnostic_masks,
     flat_field_index,
@@ -162,7 +162,7 @@ def test_background_gap_between_solids(tmp_path, capsys, separate):
     )
     message = capsys.readouterr().out
     closed = grid.conformal.diagnostics["primal"]["x"]["closed_gap"]
-    solver = SolverFIT3D(grid, use_stl=True, verbose=0)
+    solver = SolverTD(grid, use_stl=True, verbose=0)
     across = solver.ieps.to_matrix("x")[4, 1:-1, 1:-1]  # x-edges [0.4, 0.5]
     # The mesh plot marks the closed edges of the plane z = 0.5.
     markers = _mesh_slice_data(solver, "primal", "z", 5, "eps", [])["diagnostics"]
@@ -201,6 +201,6 @@ def test_thin_gap_in_conductor(tmp_path, capsys):
     )
     assert "thinner than the mesh" in capsys.readouterr().out
     assert not grid.conformal.region_ids["primal"].any()
-    solver = SolverFIT3D(grid, bg="pec", use_stl=True, verbose=0)
+    solver = SolverTD(grid, bg="pec", use_stl=True, verbose=0)
     for d in "xyz":
         assert not solver.ieps.to_matrix(d)[1:-1, 1:-1, 1:-1].any()

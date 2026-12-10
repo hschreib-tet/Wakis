@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.intersections import (
     edge_diagnostic_masks,
     face_polygons,
@@ -186,7 +186,7 @@ def test_flat_field_index():
     field entry the solver assigns it (including the shift of the dual
     grid), and every DOF with a geometric counterpart is reached once."""
     grid = GridFIT3D(0, 1, 0, 1, 0, 1, 4, 5, 6, geometry_mode="conformal", verbose=0)
-    solver = SolverFIT3D(grid, verbose=0)
+    solver = SolverTD(grid, verbose=0)
     nodes = np.array([grid.Nx, grid.Ny, grid.Nz])
     for grid_type, kind, shift in (
         ("primal", "edge", [-1, 0]),

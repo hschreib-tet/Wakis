@@ -6,7 +6,7 @@
 """
 Plots of the conformal geometry on the FIT mesh.
 
-``plot_mesh_materials`` (``SolverFIT3D.plot_mesh_materials``) shows one grid
+``plot_mesh_materials`` (``SolverTD.plot_mesh_materials``) shows one grid
 plane with the mesh, the effective material of every face, the cut faces and
 edges at PEC walls, the stabilization and the geometry diagnostics. It
 works for staircase grids as well, which show uncut cells only.
@@ -35,7 +35,7 @@ def plot_mesh_materials(
 ):
     """
     2D view of the FIT mesh and its effective materials in one grid plane;
-    see ``SolverFIT3D.plot_mesh_materials``.
+    see ``SolverTD.plot_mesh_materials``.
     """
     if grid_type not in ("primal", "dual"):
         raise ValueError("grid_type must be 'primal' or 'dual'.")

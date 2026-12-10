@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.intersections import flat_field_index, node_coordinates
 
 # PEC pillbox: radius R, length L (closed by the PEC domain boundaries in z).
@@ -298,6 +298,6 @@ def slanted_box_grid(stl_file, **kwargs):
 
 
 def pec_solver(grid):
-    return SolverFIT3D(
+    return SolverTD(
         grid, use_stl=True, bc_low=["pec"] * 3, bc_high=["pec"] * 3, verbose=0
     )

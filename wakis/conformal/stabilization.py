@@ -139,7 +139,7 @@ def stable_timestep(solver, n_report=10, tol=1e-6, verbose=True):
 
     A diagnostic of how conservative the default time step
     (``timestep_factor``) is; a larger stable step can be passed to
-    ``SolverFIT3D(dt=...)``. The explicit FIT update
+    ``SolverTD(dt=...)``. The explicit FIT update
 
         H^{n+1/2} = H^{n-1/2} - dt * iDa iDmu C Ds e^n
         e^{n+1}   = e^n + dt * iDeps itDa C^T tDs H^{n+1/2}
@@ -156,7 +156,7 @@ def stable_timestep(solver, n_report=10, tol=1e-6, verbose=True):
 
     Parameters
     ----------
-    solver : SolverFIT3D
+    solver : SolverTD
         Serial solver before time stepping.
     n_report : int, optional
         Number of electric and magnetic DOFs reported in which the

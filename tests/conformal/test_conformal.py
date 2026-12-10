@@ -4,7 +4,7 @@
 # ########################################### #
 
 """
-The conformal geometry in GridFIT3D and SolverFIT3D (``wakis.conformal``):
+The conformal geometry in GridFIT3D and SolverTD (``wakis.conformal``):
 background material check and HDF5 persistence.
 """
 
@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from scipy.constants import epsilon_0
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 
 from .helpers import (
     pec_solver,
@@ -51,7 +51,7 @@ def test_background(grid_background, solver_bg, expected):
             verbose=0,
             **grid_background,
         )  # fmt: skip
-        return grid, SolverFIT3D(grid, bg=solver_bg, verbose=0)
+        return grid, SolverTD(grid, bg=solver_bg, verbose=0)
 
     if expected is None:
         with pytest.raises(ValueError):

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from scipy.constants import c
 
-from wakis import SolverFIT3D
+from wakis import SolverTD
 from wakis.sources import Beam
 
 from .helpers import pillbox_grid
@@ -23,7 +23,7 @@ from .helpers import pillbox_grid
 
 def _run(grid, use_mpi, n_steps):
     """Excite the pillbox with an on-axis beam and run n_steps steps."""
-    solver = SolverFIT3D(
+    solver = SolverTD(
         grid,
         bc_low=["pec"] * 3,
         bc_high=["pec"] * 3,

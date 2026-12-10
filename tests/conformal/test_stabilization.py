@@ -11,7 +11,7 @@ stable time step of the explicit update with cut cells.
 import numpy as np
 import pytest
 
-from wakis import GridFIT3D, SolverFIT3D
+from wakis import GridFIT3D, SolverTD
 from wakis.conformal.stabilization import stable_timestep
 
 from .helpers import (
@@ -42,7 +42,7 @@ def test_stable_timestep(tmp_path):
     diverges 2 % above it. After time stepping, which releases the operators,
     it raises instead of failing on a missing attribute.
     """
-    uncut = SolverFIT3D(GridFIT3D(0, 1, 0, 2, 0, 3, 9, 11, 13, verbose=0), verbose=0)
+    uncut = SolverTD(GridFIT3D(0, 1, 0, 2, 0, 3, 9, 11, 13, verbose=0), verbose=0)
     result = stable_timestep(uncut, verbose=False)
     assert result["dt_max"] == pytest.approx(result["dt_cfl"], rel=1e-6)
 
