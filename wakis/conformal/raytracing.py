@@ -570,7 +570,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
         for key in ("thin_feature", "closed_gap")
     } | {"inconsistent": np.argwhere(inconsistent | missing)}
 
-    if grid.verbose:
+    if grid.verbose > 1:
         print(f"    * {grid_type} {direction}-edges: {len(cuts.alpha)} crossings")
     return cuts, fractions, diagnostics
 

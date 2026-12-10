@@ -802,7 +802,7 @@ class GridFIT3D(PlotMixin):
                 self.conformal.add_node_masks(key, mask)
             else:
                 # Conformal grids report thin features from the exact STL
-                # crossings instead (conformal.intersections.warn_diagnostics).
+                # crossings instead (conformal.intersections.report_diagnostics).
                 self._check_thin_features(key, mask)
 
             solid_mask = primal_mask.array

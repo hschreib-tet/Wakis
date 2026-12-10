@@ -7,8 +7,6 @@
 Shared geometries and exact references of the conformal tests.
 """
 
-import warnings
-
 import numpy as np
 import pytest
 import pyvista as pv
@@ -235,9 +233,7 @@ def convex_grid(name, folder, engine):
     """Grid with the convex solid ``name`` (dielectric, in vacuum), its
     region ID and half-spaces."""
     path, nodes, normals, offsets = convex_solid(name, folder)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # edges past the octahedron tips
-        grid = conformal_grid(engine, {"solid": path}, nodes)
+    grid = conformal_grid(engine, {"solid": path}, nodes)
     return grid, grid.conformal.region_key_to_id["solid"], normals, offsets
 
 

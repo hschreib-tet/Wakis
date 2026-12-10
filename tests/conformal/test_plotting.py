@@ -61,13 +61,13 @@ def test_plot_mesh_materials(
         plt.show()
 
 
-def test_plot_mesh_materials_diagnostics(tmp_path):
+def test_plot_mesh_materials_diagnostics(tmp_path, capsys):
     """Diagnostic markers: a dielectric slab thinner than a cell (thin
     feature on the z edges through it) and an open box surface (inconsistent
-    x edges at the missing face). The markers appear in the planes holding
-    the flagged edges, on the dual grid also where the flagged primal edges
-    pierce the faces, and the legend counts them. The open box is also
-    reported as not closed (the same check runs for staircase grids)."""
+    x edges at the missing face). Both are reported when the grid is built
+    (verbose), the markers appear in the planes holding the flagged edges,
+    on the dual grid also where the flagged primal edges pierce the faces,
+    and the legend counts them."""
     from matplotlib.figure import Figure
 
     n = 10
@@ -85,27 +85,26 @@ def test_plot_mesh_materials_diagnostics(tmp_path):
         tmp_path / "box.stl"
     )
 
-    with pytest.warns(UserWarning) as record:
-        grid = GridFIT3D(
-            -0.5,
-            0.5,
-            -0.5,
-            0.5,
-            0,
-            1,
-            n + 1,
-            n + 1,
-            n + 1,
-            stl_solids={
-                key: str(tmp_path / f"{key}.stl") for key in ("cav", "slab", "box")
-            },
-            stl_materials={"cav": "vacuum", "slab": [3, 1, 0], "box": [2, 1, 0]},
-            bg_material="pec",
-            geometry_mode="conformal",
-            verbose=0,
-        )
-    messages = [str(warning.message) for warning in record]
-    assert any("Conformal geometry diagnostics" in m for m in messages)
+    grid = GridFIT3D(
+        -0.5,
+        0.5,
+        -0.5,
+        0.5,
+        0,
+        1,
+        n + 1,
+        n + 1,
+        n + 1,
+        stl_solids={
+            key: str(tmp_path / f"{key}.stl") for key in ("cav", "slab", "box")
+        },
+        stl_materials={"cav": "vacuum", "slab": [3, 1, 0], "box": [2, 1, 0]},
+        bg_material="pec",
+        geometry_mode="conformal",
+        verbose=1,
+    )
+    output = capsys.readouterr().out
+    assert "thinner than the mesh" in output and "disagree" in output
     solver = SolverFIT3D(grid, use_stl=True, bg="pec", verbose=0)
 
     for grid_type, normal, index, expected in (

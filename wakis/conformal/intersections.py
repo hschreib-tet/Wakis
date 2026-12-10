@@ -25,7 +25,7 @@ The engine also provides the represented crossing of every cut edge
 (``EdgeIntersections``); the grid splits the cut faces along the straight
 line between these crossings (``split_faces``, ``face_polygons``), and the
 mesh plot draws them. This module further holds the
-geometry diagnostics (``edge_diagnostic_masks``, ``warn_diagnostics``) and
+geometry diagnostics (``edge_diagnostic_masks``, ``report_diagnostics``) and
 the mapping of geometry arrays to field DOFs
 (``geometry_array_to_field_component``).
 
@@ -35,7 +35,6 @@ Region IDs are the solid IDs of ``GridFIT3D.conformal.region_ids``, 0 being
 the background.
 """
 
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -583,16 +582,19 @@ def edge_diagnostic_masks(grid, grid_type, direction):
     return tuple(masks)
 
 
-def warn_diagnostics(diagnostics):
+def report_diagnostics(diagnostics, verbose):
     """
-    Warn about edges with geometry thinner than the mesh resolution, edges
-    where the STL crossings and point classification disagree, and edges
-    where a background gap between two solids was closed.
+    Print, if ``verbose``, the edges with geometry thinner than the mesh
+    resolution, edges where the STL crossings and point classification
+    disagree, and edges where a background gap between two solids was
+    closed.
 
     ``diagnostics[grid_type][direction]`` holds the ``thin_feature``,
     ``inconsistent`` and ``closed_gap`` edges of the backend as geometry
     indices (n, 3).
     """
+    if not verbose:
+        return
     counts = {"thin_feature": 0, "inconsistent": 0, "closed_gap": 0}
     for grid_type in ("primal", "dual"):
         for direction in ("x", "y", "z"):
@@ -621,12 +623,8 @@ def warn_diagnostics(diagnostics):
             "STL solids; the gap is closed. Define a thin gap that matters as "
             "an STL solid."
         )
-    if messages:
-        warnings.warn(
-            "Conformal geometry diagnostics:\n" + "\n".join(messages),
-            UserWarning,
-            stacklevel=2,
-        )
+    for message in messages:
+        print(f"[!] Conformal geometry: {message}")
 
 
 # Geometry array -> stored DOF mapping (symmetric FIT stencil)

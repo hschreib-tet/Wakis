@@ -27,7 +27,7 @@ from .helpers import (
 )
 
 
-def test_thin_layer_inside_edge(tmp_path):
+def test_thin_layer_inside_edge(tmp_path, capsys):
     """A dielectric layer of 5% of a cell lies between two node planes, so
     every node is in vacuum. The x-edges through it keep the layer as a part
     of their own: with the interface normal along x, their permittivity is
@@ -38,18 +38,18 @@ def test_thin_layer_inside_edge(tmp_path):
     pv.Box(bounds=(x0, x0 + t * 0.1, -1, 2, -1, 2)).triangulate().save(
         tmp_path / "layer.stl"
     )
-    with pytest.warns(UserWarning, match="thinner than the mesh"):
-        grid = GridFIT3D(
-            *(0, 1) * 3,
-            11,
-            11,
-            11,
-            stl_solids={"layer": str(tmp_path / "layer.stl")},
-            stl_materials={"layer": [eps_r, 1, 0]},
-            geometry_mode="conformal",
-            stl_method="legacy",
-            verbose=0,
-        )
+    grid = GridFIT3D(
+        *(0, 1) * 3,
+        11,
+        11,
+        11,
+        stl_solids={"layer": str(tmp_path / "layer.stl")},
+        stl_materials={"layer": [eps_r, 1, 0]},
+        geometry_mode="conformal",
+        stl_method="legacy",
+        verbose=1,
+    )
+    assert "thinner than the mesh" in capsys.readouterr().out
     assert not grid.conformal.region_ids["primal"].any()
     solver = SolverFIT3D(grid, use_stl=True, verbose=0)
     eps = 1.0 / (solver.ieps.to_matrix("x")[:-1, 1:-1, 1:-1] * epsilon_0)
@@ -64,7 +64,7 @@ def test_thin_layer_inside_edge(tmp_path):
 
 @pytest.mark.parametrize("material", ["pec", "copper"])
 @pytest.mark.parametrize("angle", [0, 40])
-def test_thin_sheet_fill(tmp_path, angle, material):
+def test_thin_sheet_fill(tmp_path, capsys, angle, material):
     """A conducting plate of 30% of a cell spans the cross-section of a PEC
     box, either between the node planes x = 0.4 and 0.5 (every node in
     vacuum) or tilted about z (nodes inside the plate). One E DOF per edge
@@ -76,17 +76,17 @@ def test_thin_sheet_fill(tmp_path, angle, material):
     centre = np.array([0.435, 0.5, 0.5])  # inside the cell [0.4, 0.5]
     plate = pv.Box(bounds=(-0.015, 0.015, -2, 2, -2, 2)).rotate_z(angle)
     plate.translate(centre).triangulate().save(tmp_path / "plate.stl")
-    with pytest.warns(UserWarning, match="thinner than the mesh"):
-        grid = GridFIT3D(
-            *(0, 1) * 3,
-            11,
-            11,
-            11,
-            stl_solids={"plate": str(tmp_path / "plate.stl")},
-            stl_materials={"plate": material},
-            geometry_mode="conformal",
-            verbose=0,
-        )
+    grid = GridFIT3D(
+        *(0, 1) * 3,
+        11,
+        11,
+        11,
+        stl_solids={"plate": str(tmp_path / "plate.stl")},
+        stl_materials={"plate": material},
+        geometry_mode="conformal",
+        verbose=1,
+    )
+    assert "thinner than the mesh" in capsys.readouterr().out
     assert grid.conformal.region_ids["primal"].any() == bool(angle)
     solver = SolverFIT3D(
         grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=True, verbose=0

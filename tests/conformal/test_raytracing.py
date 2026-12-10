@@ -8,8 +8,6 @@ Ray-tracing engine (``wakis.conformal.raytracing``): coincident walls,
 surfaces touching grid lines and nodes, and thin gaps.
 """
 
-import warnings
-
 import numpy as np
 import pytest
 import pyvista as pv
@@ -37,20 +35,18 @@ def test_coincident_wall(tmp_path):
         ):
             box = pv.Box(bounds=bounds, level=level).triangulate()
             box.rotate_z(20).rotate_x(10).save(folder / f"{name}.stl")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # thin features at the slab corners
-            return GridFIT3D(
-                *(-0.2, 0.2) * 3,
-                13,
-                13,
-                13,
-                stl_solids={key: str(folder / f"{key}.stl") for key in ("cav", "slab")},
-                stl_materials={"cav": "vacuum", "slab": [4, 1, 0]},
-                bg_material="pec",
-                geometry_mode="conformal",
-                stl_method="legacy",
-                verbose=0,
-            )
+        return GridFIT3D(
+            *(-0.2, 0.2) * 3,
+            13,
+            13,
+            13,
+            stl_solids={key: str(folder / f"{key}.stl") for key in ("cav", "slab")},
+            stl_materials={"cav": "vacuum", "slab": [4, 1, 0]},
+            bg_material="pec",
+            geometry_mode="conformal",
+            stl_method="legacy",
+            verbose=0,
+        )
 
     grid = build(0.15, tmp_path / "coincident")
     reference = build(0.10, tmp_path / "reference")
@@ -130,7 +126,7 @@ def test_surface_on_grid_planes(tmp_path):
 
 
 @pytest.mark.parametrize("separate", [True, False])
-def test_background_gap_between_solids(tmp_path, separate):
+def test_background_gap_between_solids(tmp_path, capsys, separate):
     """Two vacuum boxes in a PEC background leave a PEC wall of 20% of a
     cell between them, inside the cells [0.4, 0.5]. As two STL solids, the
     wall lies between two different surfaces, as at a wall shared by two
@@ -151,20 +147,19 @@ def test_background_gap_between_solids(tmp_path, separate):
         (boxes[0] + boxes[1]).extract_surface(algorithm="dataset_surface").save(
             stl_solids["vac"]
         )
-    with pytest.warns(UserWarning) as record:
-        grid = GridFIT3D(
-            *(0, 1) * 3,
-            11,
-            11,
-            11,
-            stl_solids=stl_solids,
-            stl_materials={key: "vacuum" for key in stl_solids},
-            bg_material="pec",
-            geometry_mode="conformal",
-            stl_method="legacy",
-            verbose=0,
-        )
-    message = str(record[0].message)
+    grid = GridFIT3D(
+        *(0, 1) * 3,
+        11,
+        11,
+        11,
+        stl_solids=stl_solids,
+        stl_materials={key: "vacuum" for key in stl_solids},
+        bg_material="pec",
+        geometry_mode="conformal",
+        stl_method="legacy",
+        verbose=1,
+    )
+    message = capsys.readouterr().out
     closed = grid.conformal.diagnostics["primal"]["x"]["closed_gap"]
     solver = SolverFIT3D(grid, use_stl=True, verbose=0)
     across = solver.ieps.to_matrix("x")[4, 1:-1, 1:-1]  # x-edges [0.4, 0.5]
@@ -176,7 +171,7 @@ def test_background_gap_between_solids(tmp_path, separate):
         assert not across.any()
 
 
-def test_thin_gap_in_conductor(tmp_path):
+def test_thin_gap_in_conductor(tmp_path, capsys):
     """A dielectric gap of 30% of a cell lies between two node planes of a
     PEC background, so every node is in PEC. Ray tracing reconstructs face
     areas from one interface per edge and cannot give the faces around the
@@ -188,19 +183,19 @@ def test_thin_gap_in_conductor(tmp_path):
     pv.Box(bounds=(x0, x0 + t * 0.1, -1, 2, -1, 2)).triangulate().save(
         tmp_path / "gap.stl"
     )
-    with pytest.warns(UserWarning, match="thinner than the mesh"):
-        grid = GridFIT3D(
-            *(0, 1) * 3,
-            11,
-            11,
-            11,
-            stl_solids={"gap": str(tmp_path / "gap.stl")},
-            stl_materials={"gap": [4.0, 1, 0]},
-            bg_material="pec",
-            geometry_mode="conformal",
-            stl_method="legacy",
-            verbose=0,
-        )
+    grid = GridFIT3D(
+        *(0, 1) * 3,
+        11,
+        11,
+        11,
+        stl_solids={"gap": str(tmp_path / "gap.stl")},
+        stl_materials={"gap": [4.0, 1, 0]},
+        bg_material="pec",
+        geometry_mode="conformal",
+        stl_method="legacy",
+        verbose=1,
+    )
+    assert "thinner than the mesh" in capsys.readouterr().out
     assert not grid.conformal.region_ids["primal"].any()
     solver = SolverFIT3D(grid, bg="pec", use_stl=True, verbose=0)
     for d in "xyz":

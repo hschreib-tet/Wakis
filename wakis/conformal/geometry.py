@@ -15,9 +15,9 @@ from scipy.constants import mu_0
 from .intersections import (
     node_coordinates,
     region_type_flags,
+    report_diagnostics,
     solid_ids,
     split_faces,
-    warn_diagnostics,
 )
 from .materials import conformal_materials, region_material_table
 from .metrics import conductor_cuts, cut_metrics, thin_sheet_fill
@@ -168,7 +168,7 @@ class Conformal:
         """
         Number the STL solids of ``grid``, classify the nodes from the node
         masks, run the engine, split the cut faces along its crossings and
-        warn about the geometry diagnostics. ``grid.conformal`` must be this
+        report the geometry diagnostics. ``grid.conformal`` must be this
         object: the engines read the classification from there.
         """
         self.set_regions(grid.stl_solids, grid.stl_materials, grid.bg_material)
@@ -189,7 +189,7 @@ class Conformal:
             grid_type: split_faces(grid, grid_type, edges)
             for grid_type, edges in self.edge_intersections.items()
         }
-        warn_diagnostics(self.diagnostics)
+        report_diagnostics(self.diagnostics, grid.verbose)
 
     def cut_primal_metrics(self, grid, L, iA):
         """
