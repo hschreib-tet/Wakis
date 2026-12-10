@@ -317,15 +317,208 @@ def normal_normal_edge_mask(grid, grid_type, direction):
     return (start != end) & is_normal[start] & is_normal[end]
 
 
+def _face_corners(grid, grid_type, face, a, b):
+    """
+    Corners of the faces, counter-clockwise about the face normal
+    (e_a x e_b = e_n), so that boundary edge m runs from corner m to corner
+    m + 1. Returns their coordinates (n, 4, 3) and region IDs (n, 4).
+    """
+    coordinates = node_coordinates(grid, grid_type)
+    region_ids = grid.conformal.region_ids[grid_type]
+    unit = np.eye(3, dtype=np.int64)
+    corner_index = np.stack(
+        [face, face + unit[a], face + unit[a] + unit[b], face + unit[b]], axis=1
+    )
+    corners = np.stack(
+        [coordinates[d][corner_index[:, :, d]] for d in range(3)], axis=-1
+    )
+    corner_regions = region_ids[
+        corner_index[:, :, 0], corner_index[:, :, 1], corner_index[:, :, 2]
+    ]
+    return corners, corner_regions
+
+
+def _boundary_cut_points(grid, grid_type, face, a, b, corners, edges):
+    """
+    Cut points of the four boundary edges of the faces, from the
+    ``EdgeIntersections`` ``edges``. Returns their position (n, 4, 3), their
+    boundary parameter m + t (n, 4), with t measured from corner m, and the
+    interface normal (n, 4, 3). An uncut boundary edge gives a NaN position
+    and normal and an infinite parameter.
+    """
+    shape = np.array(grid.conformal.region_ids[grid_type].shape)
+    unit = np.eye(3, dtype=np.int64)
+    # The four boundary edges: their axis, geometry index, and whether
+    # they run along the boundary direction (forward) or against it.
+    boundary = ((a, face, True), (b, face + unit[a], True),
+                (a, face + unit[b], False), (b, face, False))  # fmt: skip
+    points = np.full((len(face), 4, 3), np.nan)
+    parameter = np.full((len(face), 4), np.inf)
+    normals = np.full((len(face), 4, 3), np.nan)
+    for m, (axis, index, forward) in enumerate(boundary):
+        # Look the boundary edges up among the cut edges of their axis,
+        # sorted by raveled geometry index.
+        cut = edges["xyz"[axis]]
+        edge_shape = shape - unit[axis]
+        key = np.ravel_multi_index(cut.index.T, edge_shape)
+        order = np.argsort(key)
+        position = _sparse_lookup(key[order], np.ravel_multi_index(index.T, edge_shape))
+        found = position >= 0
+        row = order[position[found]]
+        alpha = np.full(len(face), np.nan)
+        alpha[found] = cut.alpha[row]
+        normals[found, m] = cut.normal[row]
+
+        start, end = (m, (m + 1) % 4) if forward else ((m + 1) % 4, m)
+        points[:, m] = corners[:, start] + alpha[:, None] * (
+            corners[:, end] - corners[:, start]
+        )
+        t = alpha if forward else 1.0 - alpha
+        parameter[:, m] = np.where(np.isfinite(alpha), m + t, np.inf)
+    return points, parameter, normals
+
+
+def _merge_cut_points(points, parameter, corners):
+    """
+    Merge the cut points of two edges at their shared corner into one.
+
+    Going along the boundary, a point joins the first earlier group whose
+    first point lies within the tolerance. Returns the position (n, 4, 3)
+    and boundary parameter (n, 4) of each group, in boundary order, and
+    the number of groups (n,).
+    """
+    n = len(points)
+    length = np.linalg.norm(np.roll(corners, -1, axis=1) - corners, axis=2)
+    tolerance = 1e-8 * np.max(length, axis=1)
+    order = np.argsort(parameter, axis=1, kind="stable")
+    rows = np.arange(n)[:, None]
+    sorted_points = points[rows, order]
+    sorted_parameter = parameter[rows, order]
+    group_point = np.full((n, 4, 3), np.nan)
+    group_parameter = np.full((n, 4), np.inf)
+    n_groups = np.zeros(n, dtype=np.int64)
+    for k in range(4):
+        valid = np.isfinite(sorted_parameter[:, k])
+        distance = np.linalg.norm(group_point - sorted_points[:, k, None], axis=2)
+        matches = (distance <= tolerance[:, None]) & (
+            np.arange(4)[None, :] < n_groups[:, None]
+        )
+        new_group = valid & ~matches.any(axis=1)
+        target = n_groups[new_group]
+        group_point[new_group, target] = sorted_points[new_group, k]
+        group_parameter[new_group, target] = sorted_parameter[new_group, k]
+        n_groups += new_group
+    return group_point, group_parameter, n_groups
+
+
+def _single_region(side, corner_regions):
+    """
+    Region of the first corner on each side, and whether the side has
+    corners that all share it.
+    """
+    first_corner = np.argmax(side, axis=1)[:, None]
+    first = np.take_along_axis(corner_regions, first_corner, axis=1)[:, 0]
+    uniform = np.all(~side | (corner_regions == first[:, None]), axis=1)
+    return side.any(axis=1) & uniform, first
+
+
+def _polygon_area(vertices, a, b):
+    """Polygon area in the a-b face plane (shoelace); repeated vertices add
+    nothing."""
+    u, v = vertices[:, :, a], vertices[:, :, b]
+    return np.abs(
+        0.5
+        * (
+            np.sum(u * np.roll(v, -1, axis=1), axis=1)
+            - np.sum(v * np.roll(u, -1, axis=1), axis=1)
+        )
+    )
+
+
+def _side_vertices(side, key, first, last, corners):
+    """
+    Polygon of one side: the cut point ``first``, the corners of the side in
+    boundary order (sorted by ``key``) and the cut point ``last``. Unused
+    corner slots repeat the previous vertex and add no area.
+    """
+    order = np.argsort(np.where(side, key, np.inf), axis=1, kind="stable")
+    chosen = np.take_along_axis(side, order, axis=1)
+    middle = np.take_along_axis(corners, order[:, :, None], axis=1)
+    vertices = np.empty_like(middle)
+    previous = first
+    for k in range(4):
+        vertices[:, k] = np.where(chosen[:, k, None], middle[:, k], previous)
+        previous = vertices[:, k]
+    return np.concatenate([first[:, None], vertices, last[:, None]], axis=1)
+
+
+def _split_along_line(corners, corner_regions, normals, start, end, a, b):
+    """
+    Split faces with two distinct cut points along the straight line
+    between them.
+
+    ``start`` and ``end`` hold the boundary parameter and position of the
+    first and second cut point. A face is split when each side holds
+    corners of a single region, the two regions differ and both sides have
+    an area. Returns the mask of the split faces and, for these, the
+    ``regions``, ``fractions``, ``vertices`` and ``normal`` of
+    ``face_polygons``.
+    """
+    (t_start, p_start), (t_end, p_end) = start, end
+    # Side A runs from the first cut point to the second through the
+    # corners between them, side B on through the remaining corners.
+    corner_number = np.arange(4)[None, :]
+    side_a = (corner_number > t_start[:, None]) & (corner_number < t_end[:, None])
+    side_b = (corner_number > t_end[:, None]) | (corner_number < t_start[:, None])
+    uniform_a, region_side_a = _single_region(side_a, corner_regions)
+    uniform_b, region_side_b = _single_region(side_b, corner_regions)
+
+    face_area = _polygon_area(corners, a, b)
+    # Side B runs on through the corners after the second cut point and
+    # then, past the boundary start, through those before the first.
+    key_b = np.where(corner_number > t_end[:, None], corner_number, corner_number + 4)
+    vertices_a = _side_vertices(side_a, corner_number, p_start, p_end, corners)
+    vertices_b = _side_vertices(side_b, key_b, p_end, p_start, corners)
+    area_a = _polygon_area(vertices_a, a, b)
+    area_b = _polygon_area(vertices_b, a, b)
+
+    valid = (
+        uniform_a
+        & uniform_b
+        & (region_side_a != region_side_b)
+        & (area_a > 1e-12 * face_area)
+        & (area_b > 1e-12 * face_area)
+    )
+    # Order the two sides by region ID.
+    swap = (region_side_a > region_side_b)[valid]
+    regions = np.stack([region_side_a, region_side_b], axis=1)[valid]
+    fractions = np.stack([area_a, area_b], axis=1)[valid] / face_area[valid, None]
+    vertices = np.stack([vertices_a, vertices_b], axis=1)[valid]
+    regions[swap] = regions[swap, ::-1]
+    fractions[swap] = fractions[swap, ::-1]
+    vertices[swap] = vertices[swap, ::-1]
+    mean_normal = np.nanmean(normals[valid], axis=1)
+    norm = np.linalg.norm(mean_normal, axis=1, keepdims=True)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        normal = np.where(norm > 0.0, mean_normal / norm, np.nan)
+    return valid, {
+        "regions": regions,
+        "fractions": fractions,
+        "vertices": vertices,
+        "normal": normal,
+    }
+
+
 def face_polygons(grid, grid_type, face_direction, face, edges):
     """
     Split faces of one grid along the straight line between their cut points.
 
-    A face with exactly two distinct cut points is split when each side
-    holds corners of a single region and the two regions differ. The
-    interface normal of a face is the mean normal at its cut points.
-    ``split_faces`` uses this for all faces of a grid, the mesh plot for
-    the faces of one plane.
+    The cut points of the four boundary edges are found, points at a shared
+    corner are merged, and a face with exactly two distinct cut points is
+    split when each side holds corners of a single region and the two
+    regions differ. The interface normal of a face is the mean normal at its
+    cut points. ``split_faces`` uses this for all faces of a grid, the mesh
+    plot for the faces of one plane.
 
     Parameters
     ----------
@@ -348,169 +541,46 @@ def face_polygons(grid, grid_type, face_direction, face, edges):
         repeating vertices; ``normal`` (n_split, 3), NaN where no cut edge
         carries a normal.
     """
-    shape = np.array(grid.conformal.region_ids[grid_type].shape)
-    coordinates = node_coordinates(grid, grid_type)
-    region_ids = grid.conformal.region_ids[grid_type]
-    unit = np.eye(3, dtype=np.int64)
+    face = np.asarray(face, dtype=np.int64).reshape(-1, 3)
     normal_axis = "xyz".index(face_direction)
     a, b = (normal_axis + 1) % 3, (normal_axis + 2) % 3
-    face = np.asarray(face, dtype=np.int64).reshape(-1, 3)
 
-    # Cut edges per direction, sorted by their raveled geometry index.
-    keys = {}
-    for axis, direction in enumerate("xyz"):
-        edge_shape = shape - unit[axis]
-        key = np.ravel_multi_index(edges[direction].index.T, edge_shape)
-        order = np.argsort(key)
-        keys[axis] = (edge_shape, key[order], order)
-
-    # Corners counter-clockwise about the face normal (e_a x e_b = e_n);
-    # boundary edge m runs from corner m to corner m + 1.
-    corner_index = np.stack(
-        [face, face + unit[a], face + unit[a] + unit[b], face + unit[b]], axis=1
+    corners, corner_regions = _face_corners(grid, grid_type, face, a, b)
+    points, parameter, normals = _boundary_cut_points(
+        grid, grid_type, face, a, b, corners, edges
     )
-    corners = np.stack(
-        [coordinates[d][corner_index[:, :, d]] for d in range(3)], axis=-1
+    point, parameter, n_points = _merge_cut_points(points, parameter, corners)
+    two = np.flatnonzero(n_points == 2)
+    valid, split = _split_along_line(
+        corners[two],
+        corner_regions[two],
+        normals[two],
+        (parameter[two, 0], point[two, 0]),
+        (parameter[two, 1], point[two, 1]),
+        a,
+        b,
     )
-    corner_regions = region_ids[
-        corner_index[:, :, 0], corner_index[:, :, 1], corner_index[:, :, 2]
-    ]
+    return {"position": two[valid], **split}
 
-    # The four boundary edges: their axis, geometry index, and whether
-    # they run along the boundary direction (forward) or against it.
-    boundary = ((a, face, True), (b, face + unit[a], True),
-                (a, face + unit[b], False), (b, face, False))  # fmt: skip
-    alpha = np.full((len(face), 4), np.nan)
-    normals = np.full((len(face), 4, 3), np.nan)
-    for m, (axis, index, _) in enumerate(boundary):
-        edge_shape, sorted_keys, order = keys[axis]
-        position = _sparse_lookup(
-            sorted_keys, np.ravel_multi_index(index.T, edge_shape)
-        )
-        found = position >= 0
-        row = order[position[found]]
-        alpha[found, m] = edges["xyz"[axis]].alpha[row]
-        normals[found, m] = edges["xyz"[axis]].normal[row]
 
-    # Cut points: Cartesian position and boundary parameter m + t.
-    points = np.full((len(face), 4, 3), np.nan)
-    parameter = np.full((len(face), 4), np.inf)
-    for m, (_, _, forward) in enumerate(boundary):
-        start, end = (m, (m + 1) % 4) if forward else ((m + 1) % 4, m)
-        points[:, m] = corners[:, start] + alpha[:, m, None] * (
-            corners[:, end] - corners[:, start]
-        )
-        t = alpha[:, m] if forward else 1.0 - alpha[:, m]
-        parameter[:, m] = np.where(np.isfinite(alpha[:, m]), m + t, np.inf)
-
-    # Cut points of two edges at their shared corner are one point:
-    # going along the boundary, a point joins the first earlier group
-    # whose first point lies within the tolerance.
-    length = np.linalg.norm(np.roll(corners, -1, axis=1) - corners, axis=2)
-    tolerance = 1e-8 * np.max(length, axis=1)
-    order = np.argsort(parameter, axis=1, kind="stable")
-    rows = np.arange(len(face))[:, None]
-    sorted_points = points[rows, order]
-    sorted_parameter = parameter[rows, order]
-    group_point = np.full((len(face), 4, 3), np.nan)
-    group_parameter = np.full((len(face), 4), np.inf)
-    n_groups = np.zeros(len(face), dtype=np.int64)
-    for k in range(4):
-        valid = np.isfinite(sorted_parameter[:, k])
-        distance = np.linalg.norm(group_point - sorted_points[:, k, None], axis=2)
-        matches = (distance <= tolerance[:, None]) & (
-            np.arange(4)[None, :] < n_groups[:, None]
-        )
-        new_group = valid & ~matches.any(axis=1)
-        target = n_groups[new_group]
-        group_point[new_group, target] = sorted_points[new_group, k]
-        group_parameter[new_group, target] = sorted_parameter[new_group, k]
-        n_groups += new_group
-
-    # Exactly two distinct cut points.
-    two = np.flatnonzero(n_groups == 2)
-    corners, corner_regions = corners[two], corner_regions[two]
-    normals = normals[two]
-    start, end = group_parameter[two, 0], group_parameter[two, 1]
-    p_start, p_end = group_point[two, 0], group_point[two, 1]
-
-    # Side A runs from the first cut point to the second through the
-    # corners between them, side B on through the remaining corners.
-    corner_number = np.arange(4)[None, :]
-    side_a = (corner_number > start[:, None]) & (corner_number < end[:, None])
-    side_b = (corner_number > end[:, None]) | (corner_number < start[:, None])
-
-    def single_region(side):
-        # Region of the first corner on the side; all its corners must
-        # share it.
-        first_corner = np.argmax(side, axis=1)[:, None]
-        first = np.take_along_axis(corner_regions, first_corner, axis=1)[:, 0]
-        uniform = np.all(~side | (corner_regions == first[:, None]), axis=1)
-        return side.any(axis=1) & uniform, first
-
-    uniform_a, region_side_a = single_region(side_a)
-    uniform_b, region_side_b = single_region(side_b)
-
-    def area(vertices):
-        # Polygon area in the face plane (shoelace); repeated vertices add
-        # nothing.
-        u, v = vertices[:, :, a], vertices[:, :, b]
-        return np.abs(
-            0.5
-            * (
-                np.sum(u * np.roll(v, -1, axis=1), axis=1)
-                - np.sum(v * np.roll(u, -1, axis=1), axis=1)
-            )
-        )
-
-    def side_vertices(side, key, first, last):
-        # Polygon of a side: the cut point ``first``, its corners in
-        # boundary order (by ``key``) and the cut point ``last``. Unused
-        # corner slots repeat the previous vertex and add no area.
-        order = np.argsort(np.where(side, key, np.inf), axis=1, kind="stable")
-        chosen = np.take_along_axis(side, order, axis=1)
-        middle = np.take_along_axis(corners, order[:, :, None], axis=1)
-        vertices = np.empty_like(middle)
-        previous = first
-        for k in range(4):
-            vertices[:, k] = np.where(chosen[:, k, None], middle[:, k], previous)
-            previous = vertices[:, k]
-        return np.concatenate([first[:, None], vertices, last[:, None]], axis=1)
-
-    face_area = area(corners)
-    # Side B runs on through the corners after the second cut point and
-    # then, past the boundary start, through those before the first.
-    key_b = np.where(corner_number > end[:, None], corner_number, corner_number + 4)
-    vertices_a = side_vertices(side_a, corner_number, p_start, p_end)
-    vertices_b = side_vertices(side_b, key_b, p_end, p_start)
-    area_a, area_b = area(vertices_a), area(vertices_b)
-
-    valid = (
-        uniform_a
-        & uniform_b
-        & (region_side_a != region_side_b)
-        & (area_a > 1e-12 * face_area)
-        & (area_b > 1e-12 * face_area)
-    )
-    # Order the two sides by region ID.
-    swap = (region_side_a > region_side_b)[valid]
-    regions = np.stack([region_side_a, region_side_b], axis=1)[valid]
-    fractions = np.stack([area_a, area_b], axis=1)[valid] / face_area[valid, None]
-    vertices = np.stack([vertices_a, vertices_b], axis=1)[valid]
-    regions[swap] = regions[swap, ::-1]
-    fractions[swap] = fractions[swap, ::-1]
-    vertices[swap] = vertices[swap, ::-1]
-    mean_normal = np.nanmean(normals[valid], axis=1)
-    norm = np.linalg.norm(mean_normal, axis=1, keepdims=True)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        normal = np.where(norm > 0.0, mean_normal / norm, np.nan)
-    return {
-        "position": two[valid],
-        "regions": regions,
-        "fractions": fractions,
-        "vertices": vertices,
-        "normal": normal,
-    }
+def _faces_next_to_cut_edges(shape, normal_axis, edges):
+    """
+    Geometry indices of the faces normal to ``normal_axis`` that border a
+    cut edge, unique and sorted; ``shape`` is the node shape of the grid.
+    """
+    a, b = (normal_axis + 1) % 3, (normal_axis + 2) % 3
+    face_shape = shape - 1
+    face_shape[normal_axis] += 1
+    # An edge along a borders the faces at its own index and one below
+    # along b, and vice versa.
+    candidates = []
+    for edge_axis, other in ((a, b), (b, a)):
+        for shift in (0, -1):
+            face = edges["xyz"[edge_axis]].index.copy()
+            face[:, other] += shift
+            inside = np.all((face >= 0) & (face < face_shape), axis=1)
+            candidates.append(face[inside])
+    return np.unique(np.concatenate(candidates), axis=0)
 
 
 def split_faces(grid, grid_type, edges):
@@ -536,19 +606,7 @@ def split_faces(grid, grid_type, edges):
     shape = np.array(grid.conformal.region_ids[grid_type].shape)
     records = {"face": [], "regions": [], "fraction_a": [], "normal": []}
     for normal_axis, face_direction in enumerate("xyz"):
-        a, b = (normal_axis + 1) % 3, (normal_axis + 2) % 3
-        face_shape = shape - 1
-        face_shape[normal_axis] += 1
-        # Faces next to a cut edge: an edge along a borders the faces at its
-        # own index and one below along b, and vice versa.
-        candidates = []
-        for edge_axis, other in ((a, b), (b, a)):
-            for shift in (0, -1):
-                face = edges["xyz"[edge_axis]].index.copy()
-                face[:, other] += shift
-                inside = np.all((face >= 0) & (face < face_shape), axis=1)
-                candidates.append(face[inside])
-        face = np.unique(np.concatenate(candidates), axis=0)
+        face = _faces_next_to_cut_edges(shape, normal_axis, edges)
         split = face_polygons(grid, grid_type, face_direction, face, edges)
         records["face"].append(
             flat_field_index(
