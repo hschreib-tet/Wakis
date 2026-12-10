@@ -157,7 +157,7 @@ def test_wall_conductivity(pillbox_stls, rod_type):
         5,
         stl_solids=pillbox_stls,
         stl_materials={"cavity": [1.0, 1.0, 0.0], "rod": rod},
-        bg_material="pec",
+        background_material="pec",
         geometry_mode="conformal",
         stl_method="legacy",
         verbose=0,

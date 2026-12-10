@@ -25,21 +25,21 @@ from .helpers import (
     [
         # Background set on the grid only: the solver takes it, the type is
         # inferred (PEC for eps_r = inf).
-        (dict(bg_material="pec"), None, ("pec", np.inf)),
-        (dict(bg_material=[2.0, 1.0, 0.0]), None, ("normal", 2.0)),
+        (dict(background_material="pec"), None, ("pec", np.inf)),
+        (dict(background_material=[2.0, 1.0, 0.0]), None, ("normal", 2.0)),
         (dict(), None, ("normal", 1.0)),
         # Given twice: allowed only if it agrees.
-        (dict(bg_material="pec"), "pec", ("pec", np.inf)),
-        (dict(bg_material="pec"), "vacuum", None),
+        (dict(background_material="pec"), "pec", ("pec", np.inf)),
+        (dict(background_material="pec"), "vacuum", None),
         # Solver only: a conformal grid defaults to vacuum, which bg must match.
         (dict(), "vacuum", ("normal", 1.0)),
         (dict(), "pec", None),
         (dict(), [2.0, 1.0, 0.0], None),
-        (dict(bg_material="unknown_material"), None, None),
+        (dict(background_material="unknown_material"), None, None),
     ],
 )
 def test_background(grid_background, solver_bg, expected):
-    """The background is set once, on the grid (bg_material, with its type
+    """The background is set once, on the grid (background_material, with its type
     inferred from the material; vacuum by default), and the solver takes it
     from there. A background also given to the solver must agree with the
     grid; otherwise grid or solver raise."""

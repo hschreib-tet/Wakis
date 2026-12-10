@@ -270,7 +270,7 @@ def test_tfsf_conformal_no_static_remnant(tmp_path):
     grid = _straight_pipe_grid(
         tmp_path,
         geometry_mode="conformal",
-        bg_material="pec",
+        background_material="pec",
     )
     wake = WakeSolver(
         q=1e-9,

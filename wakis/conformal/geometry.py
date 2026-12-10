@@ -74,7 +74,7 @@ class Conformal:
         - ``"min_edge_fraction"``: conductor-cut edges with a smaller
           active fraction are eliminated (E set to zero), 0 <= value < 0.5;
           default the area floor (at most 0.49).
-    bg_material : list or None
+    background_material : list or None
         Background material [eps_r, mu_r, sigma] of the grid; None is a
         normal material.
 
@@ -106,7 +106,7 @@ class Conformal:
     (``cut_primal_metrics``, ``assign_materials``), otherwise None.
     """
 
-    def __init__(self, options=None, bg_material=None):
+    def __init__(self, options=None, background_material=None):
         options = {} if options is None else dict(options)
         unknown = set(options) - set(OPTIONS)
         if unknown:
@@ -131,7 +131,7 @@ class Conformal:
                 options.get("min_edge_fraction"),
             )
         )
-        self.set_regions({}, {}, bg_material)
+        self.set_regions({}, {}, background_material)
         self.primal_node_masks = {}
         self.dual_node_masks = {}
         self.region_ids = {}
@@ -147,13 +147,13 @@ class Conformal:
         """The validated options, as accepted by ``conformal_options``."""
         return {name: getattr(self, name) for name in OPTIONS}
 
-    def set_regions(self, stl_keys, stl_materials, bg_material):
+    def set_regions(self, stl_keys, stl_materials, background_material):
         """Number the background and the STL solids (``solid_ids``)."""
         (
             self.region_id_to_key,
             self.region_key_to_id,
             self.region_material_types,
-        ) = solid_ids(stl_keys, stl_materials, bg_material)
+        ) = solid_ids(stl_keys, stl_materials, background_material)
 
     def add_node_masks(self, key, mask):
         """
@@ -173,7 +173,7 @@ class Conformal:
         report the geometry diagnostics. ``grid.conformal`` must be this
         object: the engines read the classification from there.
         """
-        self.set_regions(grid.stl_solids, grid.stl_materials, grid.bg_material)
+        self.set_regions(grid.stl_solids, grid.stl_materials, grid.background_material)
         dtype = np.min_scalar_type(len(self.region_key_to_id))
         for grid_type, node_masks in (
             ("primal", self.primal_node_masks),
@@ -238,7 +238,7 @@ class Conformal:
         dt_factor = timestep_factor(face_fraction, grid.comm if grid.use_mpi else None)
         return L, iA, dt_factor
 
-    def assign_materials(self, grid, ieps, imu, sigma, bg_material):
+    def assign_materials(self, grid, ieps, imu, sigma, background_material):
         """
         Set the material fields from the cut volumes
         (``materials.conformal_materials``), fill the thin-sheet cells with
@@ -252,10 +252,10 @@ class Conformal:
         ieps, imu, sigma : Field
             Inverse permittivity, inverse permeability and conductivity,
             overwritten in place.
-        bg_material : sequence of float
+        background_material : sequence of float
             Background [eps_r, mu_r, sigma] of the solver.
         """
-        region_values = region_material_table(grid, *bg_material)
+        region_values = region_material_table(grid, *background_material)
         materials = conformal_materials(grid, region_values)
         for d in ("x", "y", "z"):
             setattr(ieps, f"field_{d}", 1.0 / (materials["eps_r"][d] * eps_0))
@@ -440,7 +440,9 @@ class Conformal:
         (whose STL dictionaries and coordinates are already loaded). The cut
         data is recomputed with ``build``.
         """
-        conformal = cls({name: group.attrs[name] for name in OPTIONS}, grid.bg_material)
+        conformal = cls(
+            {name: group.attrs[name] for name in OPTIONS}, grid.background_material
+        )
         for name, grid_type in (
             ("primal_node_masks", "primal"),
             ("dual_node_masks", "dual"),

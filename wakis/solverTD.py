@@ -126,7 +126,7 @@ class SolverTD(PlotMixin, RoutinesMixin, Solver):
         bg : sequence or str or None, optional
             Background material [eps_r, mu_r, sigma] or a material key from
             the library. None (default) takes the background of the grid
-            (``GridFIT3D(bg_material=...)``), vacuum if the grid has none. If
+            (``GridFIT3D(background_material=...)``), vacuum if the grid has none. If
             both are given they must agree (conformal grids always have one).
             A sigma > 0 enables conductivity handling.
         verbose : int or bool, default 1

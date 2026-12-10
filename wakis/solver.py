@@ -37,7 +37,7 @@ class Solver(BCsMixin):
     bg : sequence or str or None, optional
         Background material as [relative permittivity, relative permeability,
         conductivity in S/m] or a material library key. None (default) takes
-        the background of the grid (``GridFIT3D(bg_material=...)``), vacuum if
+        the background of the grid (``GridFIT3D(background_material=...)``), vacuum if
         the grid has none. If both are given they must agree (conformal grids
         always have one).
     verbose : int or bool, optional
@@ -75,13 +75,16 @@ class Solver(BCsMixin):
         # Background material, normally from the grid; ``background`` keeps
         # the form it was given in (as logged), the values follow from it.
         if bg is None:
-            self.background = grid.bg_material or [1.0, 1.0, 0.0]
+            self.background = grid.background_material or [1.0, 1.0, 0.0]
         else:
             self.background = bg
-            if grid.bg_material is not None and material_values(bg) != grid.bg_material:
+            if (
+                grid.background_material is not None
+                and material_values(bg) != grid.background_material
+            ):
                 raise ValueError(
-                    f"The background is given to GridFIT3D (bg_material="
-                    f"{grid.bg_material!r}) and to the solver (bg={bg!r}) with "
+                    f"The background is given to GridFIT3D (background_material="
+                    f"{grid.background_material!r}) and to the solver (bg={bg!r}) with "
                     "different values; set it on the grid only."
                 )
         self.Nx = self.grid.Nx

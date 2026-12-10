@@ -267,7 +267,7 @@ def pillbox_grid(stls, geometry_mode, rod=False, n_cells=20, **kwargs):
         stl_materials={key: materials[key] for key in solids},
         stl_method="legacy",
         geometry_mode=geometry_mode,
-        bg_material="pec",
+        background_material="pec",
         verbose=0,
         **kwargs,
     )
@@ -289,7 +289,7 @@ def slanted_box_grid(stl_file, **kwargs):
         13,
         stl_solids={"cav": str(stl_file)},
         stl_materials={"cav": "vacuum"},
-        bg_material="pec",
+        background_material="pec",
         geometry_mode="conformal",
         stl_method="legacy",
         verbose=0,

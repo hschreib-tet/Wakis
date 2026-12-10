@@ -179,7 +179,7 @@ def node_coordinates(grid, grid_type):
     return grid.tx, grid.ty, grid.tz
 
 
-def solid_ids(stl_keys, stl_materials, bg_material):
+def solid_ids(stl_keys, stl_materials, background_material):
     """
     Number the background and the STL solids for the conformal engines.
 
@@ -187,7 +187,7 @@ def solid_ids(stl_keys, stl_materials, bg_material):
     order of ``stl_keys``, which is also their precedence (later solids
     overwrite earlier ones). The material type of each ID follows from its
     material (``inferred_material_type``: "pec" for eps_r = inf, else
-    "normal"); a background without ``bg_material`` is normal. Users keep
+    "normal"); a background without ``background_material`` is normal. Users keep
     working with the STL keys.
 
     Returns
@@ -199,7 +199,9 @@ def solid_ids(stl_keys, stl_materials, bg_material):
     region_id_to_key = {0: None}
     region_key_to_id = {}
     region_material_types = {
-        0: "normal" if bg_material is None else inferred_material_type(bg_material)
+        0: "normal"
+        if background_material is None
+        else inferred_material_type(background_material)
     }
     for region_id, key in enumerate(stl_keys, start=1):
         region_id_to_key[region_id] = key
