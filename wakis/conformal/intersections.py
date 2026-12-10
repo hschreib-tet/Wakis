@@ -292,7 +292,7 @@ def group_rows(keys):
     return np.unique(keys, return_inverse=True)
 
 
-def _sparse_lookup(keys, query):
+def sparse_lookup(keys, query):
     """Positions of ``query`` in the (unsorted, unique) ``keys``, -1 where
     absent."""
     if len(keys) == 0:
@@ -302,7 +302,7 @@ def _sparse_lookup(keys, query):
     return np.where(keys[order][position] == query, order[position], -1)
 
 
-def _gather(values, position, fill):
+def gather_or_fill(values, position, fill):
     """``values[position]``, and ``fill`` where ``position`` is -1."""
     result = np.full((len(position),) + np.shape(values)[1:], fill, dtype=float)
     found = position >= 0
@@ -362,7 +362,7 @@ def _boundary_cut_points(grid, grid_type, face, a, b, corners, edges):
         edge_shape = shape - unit[axis]
         key = np.ravel_multi_index(cut.index.T, edge_shape)
         order = np.argsort(key)
-        position = _sparse_lookup(key[order], np.ravel_multi_index(index.T, edge_shape))
+        position = sparse_lookup(key[order], np.ravel_multi_index(index.T, edge_shape))
         found = position >= 0
         row = order[position[found]]
         alpha = np.full(len(face), np.nan)

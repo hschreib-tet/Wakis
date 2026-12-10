@@ -17,16 +17,7 @@ weighted by the interface normal.
 
 import numpy as np
 
-from .intersections import (
-    _gather,
-    _sparse_lookup,
-    edge_region_ids,
-    flat_field_index,
-    geometry_array_to_field_component,
-    group_rows,
-    region_type_flags,
-)
-from .metrics import conductor_cuts
+from . import intersections, metrics
 
 
 def region_material_table(grid, eps_r_bg, mu_r_bg, sigma_bg):
@@ -73,16 +64,18 @@ def _edge_parts(grid, region_values, axis, line_grid):
     normal : ndarray of float, shape (n, 3)
         Interface normal of the edge (of its first part).
     """
-    is_normal, _ = region_type_flags(grid)
+    is_normal, _ = intersections.region_type_flags(grid)
     N = grid.Nx * grid.Ny * grid.Nz
     direction = "xyz"[axis]
     parts = grid.conformal.edge_fractions[line_grid][direction]
     # Dual edges in the boundary planes have no DOF.
-    flat = flat_field_index(grid, line_grid, "edge", direction, parts.index)
+    flat = intersections.flat_field_index(
+        grid, line_grid, "edge", direction, parts.index
+    )
     has_dof = flat >= 0
     region = parts.region[has_dof]
     fraction = parts.fraction[has_dof]
-    edge_dof, row_edge = group_rows(flat[has_dof] - axis * N)
+    edge_dof, row_edge = intersections.group_rows(flat[has_dof] - axis * N)
     n = len(edge_dof)
 
     def per_edge(weights):
@@ -116,13 +109,13 @@ def _face_parts(grid, region_values, axis, face_grid):
     DOF indices within the component, area-weighted arithmetic (parallel)
     value and interface normal (of the first part).
     """
-    is_normal, _ = region_type_flags(grid)
+    is_normal, _ = intersections.region_type_flags(grid)
     N = grid.Nx * grid.Ny * grid.Nz
     parts = grid.conformal.face_fractions[face_grid]
     in_component = parts.face // N == axis
     region = parts.region[in_component]
     fraction = parts.fraction[in_component]
-    face_dof, row_face = group_rows(parts.face[in_component] % N)
+    face_dof, row_face = intersections.group_rows(parts.face[in_component] % N)
     n = len(face_dof)
 
     def per_face(weights):
@@ -170,8 +163,8 @@ def _diagonal_material(grid, region_values, axis, line_grid, face_grid, tol=1e-1
     face_dof, face_mean, face_normal = _face_parts(grid, region_values, axis, face_grid)
 
     dof = np.union1d(edge_dof[edge_nn], face_dof)
-    at_edge = _sparse_lookup(edge_dof, dof)
-    at_face = _sparse_lookup(face_dof, dof)
+    at_edge = intersections.sparse_lookup(edge_dof, dof)
+    at_face = intersections.sparse_lookup(face_dof, dof)
     has_edge = at_edge >= 0
     face_cut = at_face >= 0
 
@@ -192,8 +185,8 @@ def _diagonal_material(grid, region_values, axis, line_grid, face_grid, tol=1e-1
 
     normal = np.where(
         has_edge[:, None],
-        _gather(edge_normal, at_edge, np.nan),
-        _gather(face_normal, at_face, np.nan),
+        intersections.gather_or_fill(edge_normal, at_edge, np.nan),
+        intersections.gather_or_fill(face_normal, at_face, np.nan),
     )
     with np.errstate(invalid="ignore"):
         n2 = (normal[:, axis] / np.linalg.norm(normal, axis=1)) ** 2
@@ -204,18 +197,18 @@ def _diagonal_material(grid, region_values, axis, line_grid, face_grid, tol=1e-1
     # always takes its measured parts, never its endpoint regions.
     perp = np.where(
         has_edge,
-        _gather(edge_series, at_edge, np.nan),
+        intersections.gather_or_fill(edge_series, at_edge, np.nan),
         np.where(dof_start == dof_end, region_values[dof_start], np.nan),
     )
     perp = np.where(exists, perp, np.nan)
     # The region holding more than half of the edge holds its midpoint; an
     # uncut edge and a crossing exactly at the midpoint give the start
     # region.
-    midpoint = _gather(edge_midpoint, at_edge, -1).astype(np.int64)
+    midpoint = intersections.gather_or_fill(edge_midpoint, at_edge, -1).astype(np.int64)
     midpoint_region = np.where(midpoint >= 0, midpoint, dof_start)
     parallel = np.where(
         face_cut,
-        _gather(face_mean, at_face, np.nan),
+        intersections.gather_or_fill(face_mean, at_face, np.nan),
         np.where(exists, region_values[midpoint_region], np.nan),
     )
 
@@ -258,15 +251,15 @@ def _electric_materials(grid, region_values, axis):
     ``axis`` from the edge endpoints and the cut edges, before the diagonal
     correction; interior PEC DOFs get eps_r = inf.
     """
-    is_normal, is_conductor = region_type_flags(grid)
+    is_normal, is_conductor = intersections.region_type_flags(grid)
     shape = (grid.Nx, grid.Ny, grid.Nz)
     direction = "xyz"[axis]
     # Ghost edges copy the nearest region IDs; their length is zero.
     start, end = (
-        geometry_array_to_field_component(
+        intersections.geometry_array_to_field_component(
             ids, "primal_edge", direction, shape, "nearest"
         )
-        for ids in edge_region_ids(grid, "primal", direction)
+        for ids in intersections.edge_region_ids(grid, "primal", direction)
     )
     fully_conductor = is_conductor[start] & is_conductor[end]
     component = {}
@@ -296,13 +289,15 @@ def _magnetic_materials(grid, region_values, axis, conductor_face, normal_region
     cut by a conductor takes the material of the normal part of the face
     (``conductor_face`` and ``normal_region`` of ``metrics.conductor_cuts``).
     """
-    is_normal, _ = region_type_flags(grid)
+    is_normal, _ = intersections.region_type_flags(grid)
     shape = (grid.Nx, grid.Ny, grid.Nz)
     N = grid.Nx * grid.Ny * grid.Nz
     direction = "xyz"[axis]
     start, end = (
-        geometry_array_to_field_component(ids, "dual_edge", direction, shape)
-        for ids in edge_region_ids(grid, "dual", direction)
+        intersections.geometry_array_to_field_component(
+            ids, "dual_edge", direction, shape
+        )
+        for ids in intersections.edge_region_ids(grid, "dual", direction)
     )
     mu_r = _endpoint_material(region_values["mu_r"], is_normal, start, end)
     in_component = conductor_face // N == axis
@@ -346,8 +341,7 @@ def conformal_materials(grid, region_values):
         ``materials[name][direction]``: arrays of shape (Nx, Ny, Nz) for
         ``eps_r``, ``mu_r`` and ``sigma``.
     """
-    shape = (grid.Nx, grid.Ny, grid.Nz)
-    _, _, conductor_face, _, normal_region = conductor_cuts(grid)
+    _, _, conductor_face, _, normal_region = metrics.conductor_cuts(grid)
     materials = {"eps_r": {}, "mu_r": {}, "sigma": {}}
     for axis, direction in enumerate("xyz"):
         eps_r, sigma = _electric_materials(grid, region_values, axis)
