@@ -33,6 +33,11 @@ Edges are given by their geometry index (i, j, k) within their edge family,
 faces by their flat field index (see ``flat_field_index``).
 Region IDs are the solid IDs of ``GridFIT3D.conformal.region_ids``, 0 being
 the background.
+
+The fractions, positions and normals are stored in single precision
+(~1e-7): the cut data lives as long as the grid, and the geometry is
+resolved only to the relative tolerance ``conformal_options["tol"]``
+(default 1e-3) anyway.
 """
 
 from dataclasses import dataclass
@@ -56,14 +61,14 @@ class EdgeFractions:
 
     Attributes
     ----------
-    index : ndarray of int64, shape (n, 3)
+    index : ndarray of int32, shape (n, 3)
         Geometry index (i, j, k) of the edge in its edge family, e.g.
         shape (Nx-1, Ny, Nz) for primal x-edges.
     region : ndarray of int, shape (n,)
         Region ID of the part.
-    fraction : ndarray of float, shape (n,)
+    fraction : ndarray of float32, shape (n,)
         Share of the edge length in that region, 0 to 1.
-    normal : ndarray of float, shape (n, 3)
+    normal : ndarray of float32, shape (n, 3)
         Unit normal of the interface bounding the part; its sign is not
         used.
     """
@@ -74,6 +79,9 @@ class EdgeFractions:
     normal: np.ndarray
 
     def __post_init__(self):
+        self.index = np.asarray(self.index, dtype=np.int32)
+        self.fraction = np.asarray(self.fraction, dtype=np.float32)
+        self.normal = np.asarray(self.normal, dtype=np.float32)
         n = len(self.fraction)
         if (
             np.shape(self.index) != (n, 3)
@@ -104,9 +112,9 @@ class FaceFractions:
         Flat field index of the face.
     region : ndarray of int, shape (m,)
         Region ID of the part.
-    fraction : ndarray of float, shape (m,)
+    fraction : ndarray of float32, shape (m,)
         Share of the face area in that region, 0 to 1.
-    normal : ndarray of float, shape (m, 3)
+    normal : ndarray of float32, shape (m, 3)
         Unit normal of the interface in the face (NaN if unknown); its sign
         is not used.
     """
@@ -117,6 +125,8 @@ class FaceFractions:
     normal: np.ndarray
 
     def __post_init__(self):
+        self.fraction = np.asarray(self.fraction, dtype=np.float32)
+        self.normal = np.asarray(self.normal, dtype=np.float32)
         m = len(self.face)
         if len(self.region) != m or len(self.fraction) != m:
             raise ValueError(
@@ -138,12 +148,12 @@ class EdgeIntersections:
 
     Attributes
     ----------
-    index : ndarray of int64, shape (n, 3)
+    index : ndarray of int32, shape (n, 3)
         Geometry index (i, j, k) of the edge in its edge family, e.g.
         shape (Nx-1, Ny, Nz) for primal x-edges.
-    alpha : ndarray of float, shape (n,)
+    alpha : ndarray of float32, shape (n,)
         Crossing position along the edge, 0 to 1, from its start node.
-    normal : ndarray of float, shape (n, 3)
+    normal : ndarray of float32, shape (n, 3)
         Unit normal of the interface at the crossing; its sign is not used.
     """
 
@@ -152,6 +162,9 @@ class EdgeIntersections:
     normal: np.ndarray
 
     def __post_init__(self):
+        self.index = np.asarray(self.index, dtype=np.int32)
+        self.alpha = np.asarray(self.alpha, dtype=np.float32)
+        self.normal = np.asarray(self.normal, dtype=np.float32)
         n = len(self.alpha)
         if np.shape(self.index) != (n, 3) or np.shape(self.normal) != (n, 3):
             raise ValueError(
