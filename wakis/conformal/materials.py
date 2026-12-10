@@ -232,6 +232,88 @@ def _diagonal_material(grid, region_values, axis, line_grid, face_grid, tol=1e-1
     return dof, values
 
 
+def _assign(target, dof, values):
+    """Set the DOFs ``dof`` (Fortran order) of a component array."""
+    target[np.unravel_index(dof, target.shape, order="F")] = values
+
+
+def _endpoint_material(values, is_normal, start, end):
+    """
+    Material of edges from the regions of their end nodes: the mean over the
+    normal-material endpoints, as a conductor endpoint carries no volumetric
+    material of the edge.
+    """
+    only_start = is_normal[start] & ~is_normal[end]
+    only_end = is_normal[end] & ~is_normal[start]
+    return np.where(
+        only_start,
+        values[start],
+        np.where(only_end, values[end], 0.5 * (values[start] + values[end])),
+    )
+
+
+def _electric_materials(grid, region_values, axis):
+    """
+    ``eps_r`` and ``sigma`` of the electric DOFs (primal edges) along
+    ``axis`` from the edge endpoints and the cut edges, before the diagonal
+    correction; interior PEC DOFs get eps_r = inf.
+    """
+    is_normal, is_conductor = region_type_flags(grid)
+    shape = (grid.Nx, grid.Ny, grid.Nz)
+    direction = "xyz"[axis]
+    # Ghost edges copy the nearest region IDs; their length is zero.
+    start, end = (
+        geometry_array_to_field_component(
+            ids, "primal_edge", direction, shape, "nearest"
+        )
+        for ids in edge_region_ids(grid, "primal", direction)
+    )
+    fully_conductor = is_conductor[start] & is_conductor[end]
+    component = {}
+    for name in ("eps_r", "sigma"):
+        component[name] = _endpoint_material(region_values[name], is_normal, start, end)
+        # Cut edges with an open part take the series value of their
+        # parts in normal materials. The measured parts win over the
+        # endpoints: an edge between two conductor nodes stays open
+        # across a gap thinner than a cell.
+        dof, _, series, _, _, open_share = _edge_parts(
+            grid, region_values[name], axis, "primal"
+        )
+        is_open = open_share > 0.0
+        _assign(component[name], dof[is_open], series[is_open])
+    fully_conductor[np.unravel_index(dof[is_open], shape, order="F")] = False
+
+    # Interior PEC electric DOFs are eliminated through ieps = 0.
+    component["eps_r"][fully_conductor] = np.inf
+    component["sigma"][fully_conductor] = 0.0
+    return component["eps_r"], component["sigma"]
+
+
+def _magnetic_materials(grid, region_values, axis, conductor_face, normal_region):
+    """
+    ``mu_r`` of the magnetic DOFs (dual edges) along ``axis`` from the edge
+    endpoints, before the diagonal correction. A DOF whose primal face is
+    cut by a conductor takes the material of the normal part of the face
+    (``conductor_face`` and ``normal_region`` of ``metrics.conductor_cuts``).
+    """
+    is_normal, _ = region_type_flags(grid)
+    shape = (grid.Nx, grid.Ny, grid.Nz)
+    N = grid.Nx * grid.Ny * grid.Nz
+    direction = "xyz"[axis]
+    start, end = (
+        geometry_array_to_field_component(ids, "dual_edge", direction, shape)
+        for ids in edge_region_ids(grid, "dual", direction)
+    )
+    mu_r = _endpoint_material(region_values["mu_r"], is_normal, start, end)
+    in_component = conductor_face // N == axis
+    _assign(
+        mu_r,
+        conductor_face[in_component] % N,
+        region_values["mu_r"][normal_region[in_component]],
+    )
+    return mu_r
+
+
 def conformal_materials(grid, region_values):
     """
     Effective relative materials of every DOF from the conformal geometry.
@@ -264,67 +346,15 @@ def conformal_materials(grid, region_values):
         ``materials[name][direction]``: arrays of shape (Nx, Ny, Nz) for
         ``eps_r``, ``mu_r`` and ``sigma``.
     """
-    is_normal, is_conductor = region_type_flags(grid)
     shape = (grid.Nx, grid.Ny, grid.Nz)
-    N = grid.Nx * grid.Ny * grid.Nz
-
-    def endpoint_material(name, start, end):
-        # A conductor endpoint carries no volumetric material of the edge.
-        values = region_values[name]
-        only_start = is_normal[start] & ~is_normal[end]
-        only_end = is_normal[end] & ~is_normal[start]
-        return np.where(
-            only_start,
-            values[start],
-            np.where(only_end, values[end], 0.5 * (values[start] + values[end])),
-        )
-
-    def assign(target, dof, values):
-        target[np.unravel_index(dof, shape, order="F")] = values
-
-    # H DOFs at faces cut by a conductor: material of the normal part.
     _, _, conductor_face, _, normal_region = conductor_cuts(grid)
-
     materials = {"eps_r": {}, "mu_r": {}, "sigma": {}}
     for axis, direction in enumerate("xyz"):
-        # Electric DOFs: primal edges. Ghost edges copy the nearest region
-        # IDs; their length is zero.
-        start, end = edge_region_ids(grid, "primal", direction)
-        start = geometry_array_to_field_component(
-            start, "primal_edge", direction, shape, "nearest"
+        eps_r, sigma = _electric_materials(grid, region_values, axis)
+        mu_r = _magnetic_materials(
+            grid, region_values, axis, conductor_face, normal_region
         )
-        end = geometry_array_to_field_component(
-            end, "primal_edge", direction, shape, "nearest"
-        )
-        fully_conductor = is_conductor[start] & is_conductor[end]
-        for name in ("eps_r", "sigma"):
-            materials[name][direction] = endpoint_material(name, start, end)
-            # Cut edges with an open part take the series value of their
-            # parts in normal materials. The measured parts win over the
-            # endpoints: an edge between two conductor nodes stays open
-            # across a gap thinner than a cell.
-            dof, _, series, _, _, open_share = _edge_parts(
-                grid, region_values[name], axis, "primal"
-            )
-            is_open = open_share > 0.0
-            assign(materials[name][direction], dof[is_open], series[is_open])
-        fully_conductor[np.unravel_index(dof[is_open], shape, order="F")] = False
-
-        # Interior PEC electric DOFs are eliminated through ieps = 0.
-        materials["eps_r"][direction][fully_conductor] = np.inf
-        materials["sigma"][direction][fully_conductor] = 0.0
-
-        # Magnetic DOFs: dual edges, conductor cuts through primal faces.
-        start, end = edge_region_ids(grid, "dual", direction)
-        start = geometry_array_to_field_component(start, "dual_edge", direction, shape)
-        end = geometry_array_to_field_component(end, "dual_edge", direction, shape)
-        materials["mu_r"][direction] = endpoint_material("mu_r", start, end)
-        in_component = conductor_face // N == axis
-        assign(
-            materials["mu_r"][direction],
-            conductor_face[in_component] % N,
-            region_values["mu_r"][normal_region[in_component]],
-        )
+        component = {"eps_r": eps_r, "sigma": sigma, "mu_r": mu_r}
 
         # The diagonal approximation at normal-normal interfaces takes
         # precedence; NaN marks DOFs where it cannot be formed.
@@ -337,6 +367,6 @@ def conformal_materials(grid, region_values):
                 grid, region_values[name], axis, line_grid, face_grid
             )
             valid = np.isfinite(values)
-            assign(materials[name][direction], dof[valid], values[valid])
-
+            _assign(component[name], dof[valid], values[valid])
+            materials[name][direction] = component[name]
     return materials
