@@ -36,9 +36,7 @@ The source code is available in the `wakis` [GitHub repository](https://github.c
 
 installation.md
 usersguide.md
-usersguide_conformal.md
 physicsguide.md
-physicsguide_conformal.md
 releases.md
 wakis_api.rst
 ```
