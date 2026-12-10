@@ -67,8 +67,8 @@ class Conformal:
           conductor. Without the edge elimination, raised areas next to
           nearly covered edges create spurious low-frequency modes. None
           keeps the exact cut areas, at the cost of a time step that can
-          become very small (the solver multiplies it by sqrt(a_min), see
-          ``SolverTD``).
+          become very small (the solver uses at most sqrt(a_min) of the CFL
+          limit, see ``SolverTD``).
         - ``"area_floor"``: minimum area fraction of conductor-cut faces,
           0 < value <= 1, default 0.1.
         - ``"min_edge_fraction"``: conductor-cut edges with a smaller

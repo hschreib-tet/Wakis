@@ -76,10 +76,11 @@ class SolverTD(PlotMixin, RoutinesMixin, Solver):
             Wakefield object with beam parameters used for wake computations.
         cfln : float, optional
             CFL number used to compute a stable timestep when ``dt`` is None.
-            On a conformal grid with PEC cuts the timestep is further
-            multiplied by sqrt(a_min), with a_min the smallest area fraction
-            of the cut faces (at least the area floor), which keeps it
-            stable (see ``conformal.stabilization.timestep_factor``).
+            On a conformal grid with PEC cuts the timestep is
+            min(cfln, sqrt(a_min)) times the CFL limit, with a_min the
+            smallest area fraction of the cut faces (at least the area
+            floor), which keeps it stable (see
+            ``conformal.stabilization.timestep_factor``).
         dt : float, optional
             Explicit timestep. If provided, it overrides the CFL-based value;
             ``conformal.stabilization.stable_timestep(solver)`` gives the exact
@@ -162,7 +163,8 @@ class SolverTD(PlotMixin, RoutinesMixin, Solver):
         dt : float
             Time-step used for time integration.
         dt_factor : float
-            sqrt(a_min) applied to the CFL timestep, 1 without PEC cuts.
+            sqrt(a_min) of the PEC cut faces, 1 without PEC cuts; the
+            timestep uses min(cfln, dt_factor) times the CFL limit.
         cfln : float
             CFL number used when computing dt from grid spacing.
         """
@@ -296,7 +298,10 @@ class SolverTD(PlotMixin, RoutinesMixin, Solver):
                     + 1 / np.min(self.dz) ** 2
                 )
             )
-            self.dt *= self.dt_factor  # PEC cut faces: sqrt(a_min)
+            # PEC cut faces: sqrt(a_min) dt_CFL is stable by itself, so it
+            # replaces the safety factor cfln instead of multiplying it.
+            if self.dt_factor < 1.0:
+                self.dt *= min(cfln, self.dt_factor) / cfln
         else:
             self.dt = dt
         self.dt = self.dtype(self.dt)

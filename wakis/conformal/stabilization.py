@@ -106,7 +106,7 @@ def eliminate_small_edges(ieps, small_edges):
 
 def timestep_factor(face_fraction, comm=None):
     """
-    Factor sqrt(a_min) on the CFL time step for PEC cut cells.
+    Stable fraction sqrt(a_min) of the CFL time step for PEC cut cells.
 
     The cuts scale the primal metrics only, L -> l L with l <= 1 and
     A -> a A with a >= a_min, while the dual metrics keep their grid values.

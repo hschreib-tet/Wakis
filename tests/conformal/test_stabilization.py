@@ -58,8 +58,8 @@ def test_stable_timestep(tmp_path):
 def test_area_floor_stabilizes_cut_cells(tmp_path):
     """Tiny cut faces lower the exact stability limit below the default
     cfln = 0.5 of the uncut grid; raising them to the area floor lifts it
-    above. The default time step, cfln * sqrt(a_min) * dt_CFL with a_min the
-    smallest cut face fraction (the floor), is stable in both cases. The
+    above. The default time step, min(cfln, sqrt(a_min)) * dt_CFL with a_min
+    the smallest cut face fraction (the floor), is stable in both cases. The
     edges eliminated with the floor are exactly the conductor-cut edges whose
     part in the cavity is shorter than the min_edge_fraction option (default:
     the floor, 0.1), and their electric DOFs are removed (ieps = 0)."""
@@ -73,7 +73,7 @@ def test_area_floor_stabilizes_cut_cells(tmp_path):
     assert result_exact["dt_max"] < 0.5 * result_exact["dt_cfl"] < result["dt_max"]
     assert result_exact["stable"] and result["stable"]
     assert len(floored.grid.conformal.area_floored_faces) > 0
-    assert floored.dt == pytest.approx(0.5 * np.sqrt(0.1) * result["dt_cfl"])
+    assert floored.dt == pytest.approx(np.sqrt(0.1) * result["dt_cfl"])
 
     # Open share of every primal edge: its cut length over its full length
     # (zero for the ghost edge after the last node of each axis).
