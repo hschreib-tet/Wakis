@@ -94,9 +94,13 @@ class Conformal:
         earlier ones.
     edge_fractions, edge_intersections, face_fractions, diagnostics : dict
         The cut data per grid type (see ``intersections.py``).
+    layer_crossings : dict
+        Per grid type and direction, the centres of layers inside edges with
+        the same region at both ends (``EdgeIntersections``), for the
+        thin-sheet fill.
     filled_edges, filled_regions : ndarray or None
-        Flat primal edges of the cells filled at conducting sheets thinner
-        than a cell, and the solid filling each (``metrics.thin_sheet_fill``).
+        Flat primal edges closed at conducting sheets thinner than a cell,
+        and the solid closing each (``metrics.thin_sheet_fill``).
     area_floored_faces, small_cut_edges, eliminated_edges : ndarray or None
         Flat primal faces raised to the area floor, conductor-cut edges
         below ``min_edge_fraction`` and those of them eliminated from the
@@ -137,6 +141,7 @@ class Conformal:
         self.region_ids = {}
         self.edge_fractions = {}
         self.edge_intersections = {}
+        self.layer_crossings = {}
         self.face_fractions = {}
         self.diagnostics = {}
         self.filled_edges = self.filled_regions = None
@@ -186,7 +191,12 @@ class Conformal:
             self.region_ids[grid_type] = ids
 
         engine = CONFORMAL_BACKENDS[self.method]
-        self.edge_fractions, self.edge_intersections, self.diagnostics = engine(grid)
+        (
+            self.edge_fractions,
+            self.edge_intersections,
+            self.layer_crossings,
+            self.diagnostics,
+        ) = engine(grid)
         self.face_fractions = {
             grid_type: split_faces(grid, grid_type, edges)
             for grid_type, edges in self.edge_intersections.items()
@@ -199,11 +209,11 @@ class Conformal:
 
         Only the primal metrics change, as in Dey-Mittra-type schemes: cutting
         the dual metrics as well removes the conductor volume twice, which
-        lowers the stable time step and the accuracy. Cells
-        around conducting sheets thinner than a cell are filled instead of
-        cut (``metrics.thin_sheet_fill``; their materials are set in
-        ``assign_materials``): the cut faces of PEC-filled cells would
-        otherwise still lower the stable time step. The remaining cut faces
+        lowers the stable time step and the accuracy. Conducting
+        sheets thinner than a cell are closed on a node plane instead of cut
+        (``metrics.thin_sheet_fill``; their materials are set in
+        ``assign_materials``): cut faces whose edges are all closed by PEC
+        would otherwise still lower the stable time step. The remaining cut faces
         are raised to the area floor; their edges below
         ``min_edge_fraction`` are kept for elimination.
 
@@ -241,8 +251,8 @@ class Conformal:
     def assign_materials(self, grid, ieps, imu, sigma, background_material):
         """
         Set the material fields from the cut volumes
-        (``materials.conformal_materials``), fill the thin-sheet cells with
-        their sheet material and eliminate the small cut edges. Call after
+        (``materials.conformal_materials``), give the edges closed at thin
+        sheets their sheet material and eliminate the small cut edges. Call after
         ``cut_primal_metrics``.
 
         Parameters

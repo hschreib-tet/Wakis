@@ -283,7 +283,7 @@ class Solver(BCsMixin):
         )
         if self.verbose and len(conformal.filled_edges):
             print(
-                f"    * {len(conformal.filled_edges)} edges filled at conducting "
+                f"    * {len(conformal.filled_edges)} edges closed at conducting "
                 "sheets thinner than a cell."
             )
 

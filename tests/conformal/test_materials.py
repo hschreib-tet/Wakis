@@ -68,11 +68,11 @@ def test_thin_sheet_fill(tmp_path, capsys, angle, material):
     """A conducting plate of 30% of a cell spans the cross-section of a PEC
     box, either between the node planes x = 0.4 and 0.5 (every node in
     vacuum) or tilted about z (nodes inside the plate). One E DOF per edge
-    cannot resolve the plate, so the cells around it are filled with its
-    material and the plate closes the box: a field started on one side
+    cannot resolve the plate, so it is closed on the nearest node planes
+    with its material and closes the box: a field started on one side
     does not reach the other side (without the fill the plate is
-    transparent). PEC blocks it exactly; copper (skin depth far below the
-    cell) to round-off."""
+    transparent). PEC blocks it exactly. The one plane of copper edges
+    passes a fraction of about 2 eps / (sigma dt) ~ 1e-9 per step."""
     centre = np.array([0.435, 0.5, 0.5])  # inside the cell [0.4, 0.5]
     plate = pv.Box(bounds=(-0.015, 0.015, -2, 2, -2, 2)).rotate_z(angle)
     plate.translate(centre).triangulate().save(tmp_path / "plate.stl")
@@ -93,7 +93,7 @@ def test_thin_sheet_fill(tmp_path, capsys, angle, material):
     )
 
     # Distance of the E DOFs (edge midpoints) from the plate mid-plane; the
-    # fill may extend the plate by up to one cell (0.1).
+    # fill moves the plate by up to half a cell (0.05) to a node plane.
     xyz = np.meshgrid(grid.x, grid.y, grid.z, indexing="ij")
     nodes = np.stack([c.ravel(order="F") for c in xyz], axis=1)
     dofs = np.concatenate([nodes + 0.05 * np.eye(3)[c] for c in range(3)])
@@ -108,7 +108,48 @@ def test_thin_sheet_fill(tmp_path, capsys, angle, material):
         solver.one_step()
     E = solver.E.toarray()
     assert np.abs(E[left]).max() > 0.1
-    assert np.abs(E[distance > 0.15]).max() < 1e-10
+    assert np.abs(E[distance > 0.15]).max() < (1e-10 if material == "pec" else 1e-8)
+
+
+def test_thin_sheet_bend(tmp_path):
+    """A PEC plate of 30% of a cell bends by 90 degrees inside a PEC box:
+    the part along z is closed on the node plane x = 0.4, the part along x
+    on z = 0.6. The two planes join at the bend, so a field started in the
+    quarter x > 0.5, z < 0.5 stays there."""
+    plates = {
+        "vertical": (0.42, 0.45, -2, 2, -2, 0.58),
+        "horizontal": (0.42, 2, -2, 2, 0.55, 0.58),
+    }
+    for name, bounds in plates.items():
+        pv.Box(bounds=bounds).triangulate().save(tmp_path / f"{name}.stl")
+    grid = GridFIT3D(
+        *(0, 1) * 3,
+        11,
+        11,
+        11,
+        stl_solids={name: str(tmp_path / f"{name}.stl") for name in plates},
+        stl_materials={name: "pec" for name in plates},
+        geometry_mode="conformal",
+        verbose=0,
+    )
+    solver = SolverTD(
+        grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=True, verbose=0
+    )
+    # E DOFs at the edge midpoints.
+    xyz = np.meshgrid(grid.x, grid.y, grid.z, indexing="ij")
+    nodes = np.stack([c.ravel(order="F") for c in xyz], axis=1)
+    dofs = np.concatenate([nodes + 0.05 * np.eye(3)[c] for c in range(3)])
+    inside = (dofs[:, 0] > 0.5) & (dofs[:, 2] < 0.5)
+    outside = (dofs[:, 0] < 0.35) | (dofs[:, 2] > 0.65)
+
+    rng = np.random.default_rng(0)
+    active = solver.ieps.toarray() != 0
+    solver.E.fromarray(rng.standard_normal(3 * solver.N) * (inside & active))
+    for _ in range(int(6.0 / (c * solver.dt))):  # light travels 6 box lengths
+        solver.one_step()
+    E = solver.E.toarray()
+    assert np.abs(E[inside]).max() > 0.1
+    assert np.abs(E[outside]).max() < 1e-10
 
 
 def test_lossy_interface_on_node_plane(tmp_path):

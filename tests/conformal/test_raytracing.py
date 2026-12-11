@@ -133,8 +133,8 @@ def test_background_gap_between_solids(tmp_path, capsys, separate):
     wall lies between two different surfaces, as at a wall shared by two
     separately triangulated solids: the gap is closed and reported, and the
     edges across it stay open. As one solid with two parts, the wall is
-    bounded twice by the same surface, a real thin wall: it is kept and the
-    cells around it are filled, so the edges across it are eliminated."""
+    bounded twice by the same surface, a real thin wall: it is kept and
+    closed on a node plane, so the edges across it are eliminated."""
     boxes = [
         pv.Box(bounds=bounds).triangulate()
         for bounds in ((0, 0.43, -1, 2, -1, 2), (0.45, 1, -1, 2, -1, 2))

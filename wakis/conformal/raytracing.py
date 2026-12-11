@@ -11,8 +11,8 @@ normal materials, is intersected exactly with the STL triangles (VTK
 ``IntersectWithLine``). Per edge, the crossings are grouped, checked against
 the node classification and reduced to one represented crossing. The result
 is the cut data of ``intersections.py`` (``EdgeFractions`` and
-``EdgeIntersections`` per grid and direction) plus the geometry
-diagnostics; the faces are split along the crossings in
+``EdgeIntersections`` per grid and direction), the layer centres for the
+thin-sheet fill and the geometry diagnostics; the faces are split along the crossings in
 ``intersections.py``.
 
 The entry point is ``trace_intersections(grid)``, called by
@@ -344,8 +344,9 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
     Returns
     -------
     crossing : dict or None
-        The representative hit (``alpha``, ``normal``), or None if the
-        edge has no crossing to represent.
+        The representative hit (``alpha``, ``normal``); for an edge with the
+        same region at both ends, the centre of the layer inside it (the
+        midpoint of its first and last crossing). None if there is neither.
     parts : list of tuple
         ``(region, fraction, normal)`` per region along the edge, empty if
         the edge lies in one region. With one interface the parts follow
@@ -421,9 +422,14 @@ def _resolve_edge(grid, hits, axis, start, end, start_inside, planar):
     if closed:
         parts = []
 
-    # Same material at both ends: no interface to represent.
+    # Same material at both ends: no interface to represent, but the thin-
+    # sheet fill closes the node plane nearest to the layer inside.
     if start == end:
-        return None, parts, thin_feature, not consistent, closed_gap
+        layer = None
+        if thin_feature:
+            centre = 0.5 * (widths[0] + 1.0 - widths[-1])
+            layer = {"alpha": centre, "normal": candidates[0]["normal"]}
+        return layer, parts, thin_feature, not consistent, closed_gap
     # Several interfaces in one edge: only one can be represented. A
     # conductor endpoint keeps its own wall (a coating on it is dropped,
     # not the wall moved); otherwise use the interface nearest the edge
@@ -457,6 +463,10 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     -------
     cuts : EdgeIntersections
         The cut edges with their represented crossing.
+    layers : EdgeIntersections
+        Edges with the same region at both ends and a thinner layer inside,
+        with the layer centre. Kept apart from ``cuts``: the face split and
+        the mesh plot use every crossing listed there.
     fractions : EdgeFractions
         The parts of the cut edges per region.
     diagnostics : dict of ndarray
@@ -487,6 +497,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
     )
 
     records = {"index": [], "alpha": [], "normal": []}
+    layer_records = {"index": [], "alpha": [], "normal": []}
     part_records = {"index": [], "region": [], "fraction": [], "normal": []}
     diagnostics = {"thin_feature": [], "inconsistent": [], "closed_gap": []}
     for line in lines:
@@ -522,14 +533,9 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
                 region_id: bool(node_masks[key][edge_index])
                 for key, region_id in conformal.region_key_to_id.items()
             }
+            start, end = int(start_regions[edge_index]), int(end_regions[edge_index])
             crossing, parts, thin, inconsistent, closed_gap = _resolve_edge(
-                grid,
-                hits,
-                axis,
-                int(start_regions[edge_index]),
-                int(end_regions[edge_index]),
-                start_inside,
-                planar,
+                grid, hits, axis, start, end, start_inside, planar
             )
             if thin:
                 diagnostics["thin_feature"].append(edge_index)
@@ -544,14 +550,18 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
                 part_records["normal"].append(normal)
             if crossing is None:
                 continue
-            records["index"].append(edge_index)
-            records["alpha"].append(crossing["alpha"])
-            records["normal"].append(crossing["normal"])
+            target = records if start != end else layer_records
+            target["index"].append(edge_index)
+            target["alpha"].append(crossing["alpha"])
+            target["normal"].append(crossing["normal"])
 
-    cuts = EdgeIntersections(
-        index=np.array(records["index"], dtype=np.int64).reshape(-1, 3),
-        alpha=np.array(records["alpha"], dtype=float),
-        normal=np.array(records["normal"], dtype=float).reshape(-1, 3),
+    cuts, layers = (
+        EdgeIntersections(
+            index=np.array(r["index"], dtype=np.int64).reshape(-1, 3),
+            alpha=np.array(r["alpha"], dtype=float),
+            normal=np.array(r["normal"], dtype=float).reshape(-1, 3),
+        )
+        for r in (records, layer_records)
     )
     fractions = EdgeFractions(
         index=np.array(part_records["index"], dtype=np.int64).reshape(-1, 3),
@@ -572,7 +582,7 @@ def _trace_edges(grid, grid_type, direction, surfaces, facet_planes):
 
     if grid.verbose > 1:
         print(f"    * {grid_type} {direction}-edges: {len(cuts.alpha)} crossings")
-    return cuts, fractions, diagnostics
+    return cuts, layers, fractions, diagnostics
 
 
 def trace_intersections(grid):
@@ -596,19 +606,24 @@ def trace_intersections(grid):
     edge_intersections : dict
         The represented crossings (``EdgeIntersections``) per grid type and
         direction, for the face split and the mesh plot.
+    layer_crossings : dict
+        The centres of the layers inside edges with the same region at both
+        ends (``EdgeIntersections``) per grid type and direction, for the
+        thin-sheet fill.
     diagnostics : dict
         Per grid type and direction, ``thin_feature``, ``inconsistent`` and
         ``closed_gap`` edges as geometry indices (n, 3).
     """
     surfaces, facet_planes = _load_stl_surfaces(grid)
-    edge_fractions, edge_intersections, diagnostics = {}, {}, {}
+    edge_fractions, edge_intersections, layer_crossings, diagnostics = {}, {}, {}, {}
     for grid_type in ("primal", "dual"):
-        edge_fractions[grid_type] = {}
+        edge_fractions[grid_type], layer_crossings[grid_type] = {}, {}
         edge_intersections[grid_type], diagnostics[grid_type] = {}, {}
         for direction in "xyz":
             (
                 edge_intersections[grid_type][direction],
+                layer_crossings[grid_type][direction],
                 edge_fractions[grid_type][direction],
                 diagnostics[grid_type][direction],
             ) = _trace_edges(grid, grid_type, direction, surfaces, facet_planes)
-    return edge_fractions, edge_intersections, diagnostics
+    return edge_fractions, edge_intersections, layer_crossings, diagnostics

@@ -119,16 +119,16 @@ def test_subpixel_smoothing_options(tmp_path, options, error):
     [
         ({"subpixel_smoothing": True, "subpixel_smoothing_factor": 4}, [2]),
         ({"subpixel_smoothing": True, "subpixel_smoothing_factor": 8}, [2]),
-        ({"geometry_mode": "conformal"}, [2, 3]),
+        ({"geometry_mode": "conformal"}, [2]),
     ],
     ids=["subpixel4", "subpixel8", "conformal"],
 )
 def test_pec_corrugation(tmp_path, geometry, closed, request):
     """Recover a thin corrugated PEC wall between the 2× sampling planes.
 
-    Subpixel smoothing closes the node plane x=0 next to the wall; the
-    conformal fill closes the cells around it, i.e. the node planes x=0 and
-    x=dx. The grid planes z = k dx pass through vertex rows of the profile.
+    Subpixel smoothing and the conformal fill both close the node plane x=0
+    next to the wall. The grid planes z = k dx pass through vertex rows of
+    the profile.
     """
     dx = 0.01
     wall_z = np.linspace(-dx, 9 * dx, 21)

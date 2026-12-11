@@ -7,8 +7,8 @@
 Small cut-cell treatment and time step of the conformal geometry.
 
 Faces cut by a PEC wall with a small area fraction lower the stable
-time step. The area floor (``GridFIT3D(conformal_stabilization=
-"area_floor")``) raises their fraction to a minimum value, a constant-floor
+time step. The area floor (``GridFIT3D(conformal_options={"stabilization":
+"area_floor"})``) raises their fraction to a minimum value, a constant-floor
 form of the area limitation of Benkler et al. (2006), and removes nearly
 covered conductor-cut edges that would otherwise form spurious
 low-frequency modes. ``timestep_factor`` gives the solver's conservative
@@ -27,7 +27,7 @@ def stabilization_settings(method, fraction, min_edge_fraction):
     Parameters
     ----------
     method : {None, "area_floor"}
-        ``conformal_stabilization``.
+        ``conformal_options["stabilization"]``.
     fraction : float or None
         Area floor, 0 < value <= 1; None gives 0.1.
     min_edge_fraction : float or None
@@ -42,7 +42,9 @@ def stabilization_settings(method, fraction, min_edge_fraction):
     """
     method = "none" if method is None else str(method).lower()
     if method not in ("none", "area_floor"):
-        raise ValueError("conformal_stabilization must be None or 'area_floor'.")
+        raise ValueError(
+            "conformal_options['stabilization'] must be None or 'area_floor'."
+        )
     if method == "none":
         return method, 0.0, 0.0
 
@@ -51,9 +53,7 @@ def stabilization_settings(method, fraction, min_edge_fraction):
         min(fraction, 0.49) if min_edge_fraction is None else float(min_edge_fraction)
     )
     if not (0.0 < fraction <= 1.0):
-        raise ValueError(
-            "Area floor requires 0 < conformal_stabilization_fraction <= 1."
-        )
+        raise ValueError("conformal_options['area_floor'] must satisfy 0 < value <= 1.")
     if not (0.0 <= min_edge_fraction < 0.5):
         raise ValueError("conformal_min_edge_fraction must satisfy 0 <= value < 0.5.")
     return method, fraction, min_edge_fraction
