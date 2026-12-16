@@ -175,21 +175,22 @@ def test_skip_cells():
 
 @pytest.mark.parametrize(
     "offset, quality",
-    [(0.0, 200), (0.02, 200), (0.02, 1e4)],
-    ids=["on_axis", "off_axis", "high_q"],
+    [(0.0, 200), (0.02, 200), (0.02, 1e4), (0.02, np.inf)],
+    ids=["on_axis", "off_axis", "high_q", "lossless"],
 )
 def test_adaptive_impedance_sweep(offset, quality):
     """
-    Lossy 10 x 8 x 5 cm box between 2 and 4 GHz, filled with a uniform
-    conductivity sigma: every mode has Q = omega epsilon_0 / sigma (200 or
-    1e4 at 2.4 GHz). Off axis the beam excites four resonances, on the
-    symmetry axis two, where Zx and Zy are numerical noise that must not
-    spoil the shared poles. At Q = 1e4 the peaks are narrower than the
-    model grid and exceed the tails of the other modes by about Q. The
-    adaptive sweep reproduces a direct sweep on the same frequencies with
-    far fewer solves, and the fitted poles have the Q of the conductivity.
-    A FieldMonitor frequency is solved and its field stored. A lossless
-    structure is rejected: its resonances have no width.
+    10 x 8 x 5 cm box between 2 and 4 GHz, filled with a uniform
+    conductivity sigma: every mode has Q = omega epsilon_0 / sigma (200,
+    1e4 or lossless at 2.4 GHz). Off axis the beam excites four
+    resonances, on the symmetry axis two, where Zx and Zy are numerical
+    noise that must not spoil the shared poles. At Q = 1e4 the peaks are
+    narrower than the model grid and exceed the tails of the other modes
+    by about Q; lossless resonances have no width at all. The adaptive
+    sweep reproduces a direct sweep on the same frequencies with far fewer
+    solves. The fitted poles have the Q of the conductivity, or lie at
+    the eigenfrequencies of solve_eigenmodes without losses. A
+    FieldMonitor frequency is solved and its field stored.
     """
     pytest.importorskip("iddefix.vectorFitting")
     a, b, length = 0.1, 0.08, 0.05
@@ -222,16 +223,16 @@ def test_adaptive_impedance_sweep(offset, quality):
     error = abs(model - reference).max(axis=1) / abs(reference).max(axis=1)
     assert np.all(error[:planes] < tol)
 
-    if offset == 0:
-        lossless = SolverFrequencyDomain(
-            grid, bc_low=["pec"] * 3, bc_high=["pec"] * 3, use_stl=False, verbose=0
-        )
-        with pytest.raises(ValueError, match="losses"):
-            lossless.adaptive_impedance_sweep(2e9, 4e9, wake=wake)
-
     poles = solver.impedance_model["Z"].poles
     resonances = poles[(poles.imag > 2 * np.pi * 2e9) & (poles.imag < 2 * np.pi * 4e9)]
     assert len(resonances) == (4 if offset else 2)
+    if sigma == 0:
+        eigenfrequencies, _, _ = solver.solve_eigenmodes(target_frequency=3e9)
+        nearest = np.min(
+            abs(resonances.imag / (2 * np.pi) - eigenfrequencies[:, None]), axis=0
+        )
+        assert np.all(nearest < 1e-6 * resonances.imag / (2 * np.pi))
+        return
     np.testing.assert_allclose(
         abs(resonances) / (-2 * resonances.real),
         abs(resonances) * epsilon_0 / sigma,

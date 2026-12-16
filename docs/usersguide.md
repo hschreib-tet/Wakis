@@ -669,10 +669,11 @@ relative to itself, and the impedance between the resonances to `tol` of the
 local |Z|. These are estimates, not guarantees. A resonance between the
 initial samples is found from its tail, which depends on R/Q but not on Q:
 increase `n_initial` (default 9) if weak modes matter, not because of high
-Q. The structure needs losses (conductive materials); without them the peaks
-are infinitely narrow, and a structure without any losses is rejected. A `field_monitor`
-works as for `impedance_sweep`; its frequencies are solved first and used in
-the fit.
+Q. Lossless structures (or modes) work too, but their peaks are infinitely
+narrow: their frequency and R/Q are converged, their height and Q are not
+(Q above 5e5 is not resolved). For a lossless structure, the eigenmodes
+give frequency and R/Q of each mode directly (see below). A `field_monitor` works as for
+`impedance_sweep`; its frequencies are solved first and used in the fit.
 
 ### Eigenmodes
 

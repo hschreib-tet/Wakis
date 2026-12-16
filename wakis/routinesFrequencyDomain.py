@@ -16,6 +16,9 @@ from .wakeSolver import WakeSolver
 
 # Smallest |Z| for relative errors, relative to the largest sampled |Z|
 _RELATIVE_FLOOR = 1e-6
+# Smallest resonance width |Re p| relative to |p|: the frequency resolution
+# of (nearly) lossless resonances, Q = 1 / (2 _RELATIVE_WIDTH)
+_RELATIVE_WIDTH = 1e-6
 
 
 class RoutinesFrequencyDomainMixin:
@@ -231,7 +234,8 @@ class RoutinesFrequencyDomainMixin:
         one frequency is added per step:
 
         1. a fitted resonance in the band without a sample within its
-           half width at half maximum, the highest first, else
+           half width at half maximum, the highest first, at half its
+           half width from the pole, else
         2. the frequency where the current and the previous model differ
            most.
 
@@ -251,9 +255,12 @@ class RoutinesFrequencyDomainMixin:
         bounds. A resonance between the initial samples is detected from
         its reactive tail, about (R/Q) / (2 df / fr) at a distance df,
         which does not depend on Q; ``n_initial`` therefore matters for
-        weak modes (small R/Q), not for sharp ones. Without losses the
-        poles lie on the imaginary axis and the resonances have no width,
-        so the structure must contain conductive materials.
+        weak modes (small R/Q), not for sharp ones. The width of a
+        resonance is limited to 1e-6 of its frequency, the resolution of
+        (nearly) lossless resonances: without losses, fr and R/Q are
+        converged, the peak height and Q are not (Q above 5e5 is not
+        resolved). Samples are placed off the fitted poles, where a
+        lossless resonance would be singular.
 
         Parameters
         ----------
@@ -296,8 +303,8 @@ class RoutinesFrequencyDomainMixin:
         ImportError
             If IDDEFIX is not installed.
         ValueError
-            For an invalid band or sample counts, a structure without
-            losses, and as in ``impedance_sweep``.
+            For an invalid band or sample counts, and as in
+            ``impedance_sweep``.
         RuntimeError
             As in ``impedance_sweep``.
         """
@@ -308,12 +315,6 @@ class RoutinesFrequencyDomainMixin:
             raise ValueError("The band must satisfy 0 < fmin < fmax.")
         if not 3 <= n_initial <= max_samples:
             raise ValueError("Need 3 <= n_initial <= max_samples.")
-        if not np.any(self.Msigma.diagonal()):
-            raise ValueError(
-                "The adaptive sweep needs losses (conductive materials): without "
-                "them the resonances have no width. Use impedance_sweep or "
-                "eigenmode_impedance."
-            )
         lines = self._beam_lines(wake, check_source=True)
         f_model = np.linspace(fmin, fmax, n_points)
         spacing = f_model[1] - f_model[0]
@@ -386,24 +387,32 @@ class RoutinesFrequencyDomainMixin:
             nearest = np.min(np.abs(f_model[:, None] - frequencies), axis=1)
             change[nearest < spacing] = 0.0
 
-            # Resonances: in-band pole pairs whose peak height |r| / |Re p|
-            # is above tol of the model at their frequency, per impedance.
+            # Resonances: in-band pole pairs whose peak height |r| / width
+            # is above tol of the model at their half width, per impedance.
+            # The width |Re p| is limited to the frequency resolution, as
+            # lossless resonances have none.
             upper = (fit.poles.imag > 2 * np.pi * fmin) & (
                 fit.poles.imag < 2 * np.pi * fmax
             )
             poles = fit.poles[upper]
-            heights = np.abs(fit.residues[:, upper] / poles.real).T
-            significant = relative(heights, evaluate(poles.imag / (2 * np.pi))) > tol
-            poles, heights = poles[significant], heights[significant]
+            widths = np.maximum(-poles.real, _RELATIVE_WIDTH * np.abs(poles))
+            heights = (np.abs(fit.residues[:, upper]) / widths).T
+            half_width = evaluate((poles.imag + widths) / (2 * np.pi))
+            significant = relative(heights, half_width) > tol
+            poles, widths, heights = (
+                poles[significant],
+                widths[significant],
+                heights[significant],
+            )
             # A resonance is unresolved without a sample within its half
-            # width at half maximum, |Re p| / 2 pi.
+            # width at half maximum, width / 2 pi.
             f_poles = poles.imag / (2 * np.pi)
             unresolved = np.min(
                 np.abs(f_poles[:, None] - frequencies), axis=1
-            ) > -poles.real / (2 * np.pi)
+            ) > widths / (2 * np.pi)
             residues = fit.residues[:, upper][:, significant]
             resonance_change = _resonance_change(
-                poles, residues, previous_resonances, floor
+                poles, widths, residues, previous_resonances, floor
             )
 
             converged = (
@@ -423,7 +432,10 @@ class RoutinesFrequencyDomainMixin:
                 break
 
             if unresolved.any():
-                f_new = f_poles[unresolved][np.argmax(heights[unresolved].max(axis=1))]
+                # Within the half width, but off the fitted pole: a lossless
+                # pole there would be a singularity of the fit.
+                n = np.argmax(np.where(unresolved, heights.max(axis=1), -1))
+                f_new = f_poles[n] + 0.5 * widths[n] / (2 * np.pi)
             else:
                 f_new = f_model[np.argmax(change)]
             predicted = evaluate(np.array([f_new]))[0]
@@ -565,26 +577,27 @@ class RoutinesFrequencyDomainMixin:
         return Z_tests[0, 1], Zx, Zy
 
 
-def _resonance_change(poles, residues, previous, floor):
+def _resonance_change(poles, widths, residues, previous, floor):
     """
     Largest change of the resonances from the ``previous`` model, ``inf``
     if they cannot be paired one to one.
 
     The poles are paired by an optimal assignment on their distance in
-    units of the half width, |p - p_prev| / |Re p|, which measures the
-    shift of fr against the bandwidth and the relative change of Q
-    together. The residues (shape (3, n_poles)) change relative to their
-    own magnitude, as peak heights |r| / |Re p| above ``floor`` [Ohm].
+    units of their ``widths`` [rad/s] (|Re p|, at least the frequency
+    resolution), |p - p_prev| / width, which measures the shift of fr
+    against the bandwidth and the relative change of Q together. The
+    residues (shape (3, n_poles)) change relative to their own magnitude,
+    as peak heights |r| / width above ``floor`` [Ohm].
     """
     if previous is None or len(previous[0]) != len(poles):
         return np.inf
     if len(poles) == 0:
         return 0.0
     previous_poles, previous_residues = previous
-    distance = np.abs(poles[:, None] - previous_poles) / -poles.real[:, None]
+    distance = np.abs(poles[:, None] - previous_poles) / widths[:, None]
     rows, cols = linear_sum_assignment(distance)
     residues = residues[:, rows]
     residue_change = np.abs(residues - previous_residues[:, cols]) / np.maximum(
-        np.abs(residues), floor * -poles[rows].real
+        np.abs(residues), floor * widths[rows]
     )
     return float(max(distance[rows, cols].max(), residue_change.max()))
