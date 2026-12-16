@@ -8,10 +8,14 @@ import warnings
 
 import numpy as np
 from scipy.constants import c as c_light
+from scipy.optimize import linear_sum_assignment
 from tqdm import tqdm
 
 from .field import Field
 from .wakeSolver import WakeSolver
+
+# Smallest |Z| for relative errors, relative to the largest sampled |Z|
+_RELATIVE_FLOOR = 1e-6
 
 
 class RoutinesFrequencyDomainMixin:
@@ -217,31 +221,39 @@ class RoutinesFrequencyDomainMixin:
         Each solve is that of ``impedance_sweep``. The longitudinal and
         transverse impedances share the poles (the natural frequencies of
         the structure) and are fitted jointly with IDDEFIX's
-        ``iterative_vector_fit``, each response weighted by its largest
-        sampled magnitude, but at least ``tol`` times the largest one.
-        Starting from ``n_initial`` equidistant samples, one frequency is
-        added per step:
+        ``iterative_vector_fit``. All errors, including the fit weights,
+        are relative to the local |Z| of each impedance, maximized over
+        the three: a high-Q peak exceeds the tails of the other modes by
+        about Q, and errors relative to the largest value would hide them.
+        Below 1e-6 of the largest sampled |Z| they become absolute, so
+        that zeros and numerical noise (e.g. Zx on the symmetry axis) do
+        not drive the fit. Starting from ``n_initial`` equidistant samples,
+        one frequency is added per step:
 
         1. a fitted resonance in the band without a sample within its
            half width at half maximum, the highest first, else
         2. the frequency where the current and the previous model differ
            most.
 
-        Before each new solve, the current model predicts the impedance
-        there; the relative deviation of the solve from this prediction
-        is an error estimate on data the fit has not seen. The sweep stops
-        when this error is below ``tol`` for the last two samples, the
-        models of the last two steps differ by less than ``tol`` and no
-        resonance is left unresolved, or after ``max_samples`` solves.
-        Errors are relative to these magnitudes, maximized over the three
-        impedances.
+        Resonances are the poles in the band whose peak height exceeds
+        ``tol`` times the model at their frequency. The sweep stops when
 
-        The error is an estimate, not a bound. A resonance that falls
-        between the samples without changing the model cannot be detected:
-        ``n_initial`` sets the narrowest feature the sweep can be expected
-        to find. Resonances narrower than the spacing of ``n_points``, as
-        in (nearly) lossless structures, are located but their height is
-        not resolved.
+        - the current model predicted the last two samples, before they
+          were solved, within ``tol`` (an error estimate on data the fit
+          has not seen),
+        - the models of the last two steps differ by less than ``tol``,
+        - every resonance has a sample within its half width, and the
+          resonances of the last two models pair up one to one, with
+          poles closer than ``tol`` half widths (fr and Q) and residues
+          within ``tol``,
+
+        or after ``max_samples`` solves. The errors are estimates, not
+        bounds. A resonance between the initial samples is detected from
+        its reactive tail, about (R/Q) / (2 df / fr) at a distance df,
+        which does not depend on Q; ``n_initial`` therefore matters for
+        weak modes (small R/Q), not for sharp ones. Without losses the
+        poles lie on the imaginary axis and the resonances have no width,
+        so the structure must contain conductive materials.
 
         Parameters
         ----------
@@ -284,8 +296,8 @@ class RoutinesFrequencyDomainMixin:
         ImportError
             If IDDEFIX is not installed.
         ValueError
-            For an invalid band or sample counts, and as in
-            ``impedance_sweep``.
+            For an invalid band or sample counts, a structure without
+            losses, and as in ``impedance_sweep``.
         RuntimeError
             As in ``impedance_sweep``.
         """
@@ -296,6 +308,12 @@ class RoutinesFrequencyDomainMixin:
             raise ValueError("The band must satisfy 0 < fmin < fmax.")
         if not 3 <= n_initial <= max_samples:
             raise ValueError("Need 3 <= n_initial <= max_samples.")
+        if not np.any(self.Msigma.diagonal()):
+            raise ValueError(
+                "The adaptive sweep needs losses (conductive materials): without "
+                "them the resonances have no width. Use impedance_sweep or "
+                "eigenmode_impedance."
+            )
         lines = self._beam_lines(wake, check_source=True)
         f_model = np.linspace(fmin, fmax, n_points)
         spacing = f_model[1] - f_model[0]
@@ -322,22 +340,28 @@ class RoutinesFrequencyDomainMixin:
             solve_at(f)
 
         planes = {"Z": "longitudinal", "Zx": "transverse", "Zy": "transverse"}
-        errors, previous = [], None
+        errors, previous, previous_resonances = [], None, None
         while True:
             frequencies = np.array(sorted(samples))
             impedances = np.array([samples[f] for f in frequencies])
-            # Each impedance relative to its own maximum, but at least tol
-            # times the largest: e.g. Zx on the symmetry axis is numerical
-            # noise, which would otherwise corrupt the shared poles.
-            scale = np.abs(impedances).max(axis=0)
-            scale = np.maximum(scale, tol * scale.max())
+            # Errors relative to the local |Z|: a high-Q peak exceeds the
+            # tails of the other modes by about Q, so errors relative to the
+            # largest value would hide them. The floor keeps zeros and noise
+            # (e.g. Zx on the symmetry axis) out of the fit.
+            floor = _RELATIVE_FLOOR * np.abs(impedances).max()
+
+            def relative(deviation, reference):
+                return np.max(
+                    np.abs(deviation) / np.maximum(np.abs(reference), floor), axis=-1
+                )
+
             # The transverse models fit Z / j (IDDEFIX convention).
             fit, _ = iterative_vector_fit(
                 frequencies,
                 impedances / np.array([1, 1j, 1j]),
                 max_poles=2 * ((len(frequencies) - 2) // 2),
                 error_limit=tol / 10,
-                weights=np.broadcast_to(1 / scale, impedances.shape),
+                weights=1 / np.maximum(np.abs(impedances), floor),
             )
             models = {
                 name: PoleResidue(
@@ -357,46 +381,55 @@ class RoutinesFrequencyDomainMixin:
             change = (
                 np.full(n_points, np.inf)
                 if previous is None
-                else np.max(np.abs(values - previous) / scale, axis=1)
+                else relative(values - previous, values)
             )
             nearest = np.min(np.abs(f_model[:, None] - frequencies), axis=1)
             change[nearest < spacing] = 0.0
 
-            # Resonances in the band without a sample within their half width
-            poles = fit.poles[fit.poles.imag > 0]
-            residues = fit.residues[:, fit.poles.imag > 0]
+            # Resonances: in-band pole pairs whose peak height |r| / |Re p|
+            # is above tol of the model at their frequency, per impedance.
+            upper = (fit.poles.imag > 2 * np.pi * fmin) & (
+                fit.poles.imag < 2 * np.pi * fmax
+            )
+            poles = fit.poles[upper]
+            heights = np.abs(fit.residues[:, upper] / poles.real).T
+            significant = relative(heights, evaluate(poles.imag / (2 * np.pi))) > tol
+            poles, heights = poles[significant], heights[significant]
+            # A resonance is unresolved without a sample within its half
+            # width at half maximum, |Re p| / 2 pi.
             f_poles = poles.imag / (2 * np.pi)
-            half_width = np.maximum(-poles.real / (2 * np.pi), spacing)
-            height = np.max(np.abs(residues) / (-poles.real * scale[:, None]), axis=0)
-            unresolved = (
-                (f_poles > fmin)
-                & (f_poles < fmax)
-                & (height > tol)
-                & (np.min(np.abs(f_poles[:, None] - frequencies), axis=1) > half_width)
+            unresolved = np.min(
+                np.abs(f_poles[:, None] - frequencies), axis=1
+            ) > -poles.real / (2 * np.pi)
+            residues = fit.residues[:, upper][:, significant]
+            resonance_change = _resonance_change(
+                poles, residues, previous_resonances, floor
             )
 
             converged = (
                 len(errors) >= 2
                 and max(errors[-2:]) < tol
                 and change.max() < tol
+                and resonance_change < tol
                 and not unresolved.any()
             )
             if self.verbose:
                 print(
                     f"{len(frequencies)} samples, {fit.poles.size} poles, "
-                    f"error {errors[-1] if errors else np.nan:.1e}"
+                    f"error {errors[-1] if errors else np.nan:.1e}, "
+                    f"resonance change {resonance_change:.1e}"
                 )
             if converged or len(samples) >= max_samples:
                 break
 
             if unresolved.any():
-                f_new = f_poles[unresolved][np.argmax(height[unresolved])]
+                f_new = f_poles[unresolved][np.argmax(heights[unresolved].max(axis=1))]
             else:
                 f_new = f_model[np.argmax(change)]
             predicted = evaluate(np.array([f_new]))[0]
             solve_at(f_new)
-            errors.append(float(np.max(np.abs(predicted - samples[f_new]) / scale)))
-            previous = values
+            errors.append(float(relative(predicted - samples[f_new], samples[f_new])))
+            previous, previous_resonances = values, (poles, residues)
 
         if not converged:
             warnings.warn(
@@ -530,3 +563,28 @@ class RoutinesFrequencyDomainMixin:
         Z_tests = np.sum(test_coupling * modal, axis=2)
         Zx, Zy = np.einsum("ab,abf->af", weights, Z_tests) / k
         return Z_tests[0, 1], Zx, Zy
+
+
+def _resonance_change(poles, residues, previous, floor):
+    """
+    Largest change of the resonances from the ``previous`` model, ``inf``
+    if they cannot be paired one to one.
+
+    The poles are paired by an optimal assignment on their distance in
+    units of the half width, |p - p_prev| / |Re p|, which measures the
+    shift of fr against the bandwidth and the relative change of Q
+    together. The residues (shape (3, n_poles)) change relative to their
+    own magnitude, as peak heights |r| / |Re p| above ``floor`` [Ohm].
+    """
+    if previous is None or len(previous[0]) != len(poles):
+        return np.inf
+    if len(poles) == 0:
+        return 0.0
+    previous_poles, previous_residues = previous
+    distance = np.abs(poles[:, None] - previous_poles) / -poles.real[:, None]
+    rows, cols = linear_sum_assignment(distance)
+    residues = residues[:, rows]
+    residue_change = np.abs(residues - previous_residues[:, cols]) / np.maximum(
+        np.abs(residues), floor * -poles[rows].real
+    )
+    return float(max(distance[rows, cols].max(), residue_change.max()))

@@ -664,12 +664,15 @@ models themselves are `iddefix.PoleResidue` objects in
 added sample is stored in `solver.sampling_errors`. If the sweep reaches
 `max_samples` (default 60) before `tol`, it warns.
 
-The error is an estimate, not a guarantee. A resonance between all initial
-samples that leaves no trace in the model is missed; increase `n_initial`
-(default 9) if narrow resonances are expected. The structure should have
-losses (conductive materials): without them the peaks are infinitely narrow
-and their height is not resolved. A `field_monitor` works as for
-`impedance_sweep`; its frequencies are solved first and used in the fit.
+The sweep converges each resonance (frequency, Q and peak height) to `tol`
+relative to itself, and the impedance between the resonances to `tol` of the
+local |Z|. These are estimates, not guarantees. A resonance between the
+initial samples is found from its tail, which depends on R/Q but not on Q:
+increase `n_initial` (default 9) if weak modes matter, not because of high
+Q. The structure needs losses (conductive materials); without them the peaks
+are infinitely narrow, and a structure without any losses is rejected. A `field_monitor`
+works as for `impedance_sweep`; its frequencies are solved first and used in
+the fit.
 
 ### Eigenmodes
 
