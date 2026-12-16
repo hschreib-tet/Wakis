@@ -642,6 +642,35 @@ f, Z, Zx, Zy = solver.impedance_sweep(frequencies, wake=wake,
 Ez = monitor.get_components()['Ez'][0]  # shape (Nx, Ny, Nz)
 ```
 
+### Adaptive frequency sampling
+
+Each frequency needs a factorization of the system matrix. For a broad band
+with narrow resonances, `adaptive_impedance_sweep` solves only a few
+frequencies and fits a rational model (vector fitting, from
+[IDDEFIX](https://github.com/ImpedanCEI/IDDEFIX)) through them. It adds
+samples at unresolved resonances and where the model is uncertain, until its
+error estimate is below `tol`. It needs IDDEFIX with vector fitting
+(`pip install iddefix`):
+
+```python
+f, Z, Zx, Zy = solver.adaptive_impedance_sweep(0.1e9, 2e9, wake=wake, tol=1e-2)
+```
+
+The returned arrays are the solved samples. `wake.Z`, `wake.Zx` and `wake.Zy`
+hold the model on `n_points` equidistant frequencies (default 1001), and the
+models themselves are `iddefix.PoleResidue` objects in
+`solver.impedance_model['Z']`, `['Zx']` and `['Zy']`, e.g. for
+`to_resonator_parameters()` or `get_wake(t)`. The error estimate of each
+added sample is stored in `solver.sampling_errors`. If the sweep reaches
+`max_samples` (default 60) before `tol`, it warns.
+
+The error is an estimate, not a guarantee. A resonance between all initial
+samples that leaves no trace in the model is missed; increase `n_initial`
+(default 9) if narrow resonances are expected. The structure should have
+losses (conductive materials): without them the peaks are infinitely narrow
+and their height is not resolved. A `field_monitor` works as for
+`impedance_sweep`; its frequencies are solved first and used in the fit.
+
 ### Eigenmodes
 
 For lossless structures (no conductivity), the eigenmodes nearest to a

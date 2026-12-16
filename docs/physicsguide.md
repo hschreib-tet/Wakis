@@ -841,6 +841,21 @@ $$
 
 with $S_n$ on the source line and $T_n$ on the test line; it is independent of the eigenvector normalization. Near a resonance, the impedance of the direct solve approaches the modal term of that mode. The transverse impedance of the modes follows from $T_n$ on the neighbouring $E_z$ lines, as for the direct solve.
 
+**Adaptive frequency sampling.** Each frequency costs one factorization, so `adaptive_impedance_sweep` solves only few frequencies and represents the impedance between them by a rational model, fitted by vector fitting ([Gustavsen and Semlyen (1999)](https://doi.org/10.1109/61.772353), implemented in IDDEFIX):
+
+$$
+Z(\omega) \approx c\sum_n \frac{r_n}{j\omega - p_n},
+$$
+
+with $c = 1$ for $Z_\parallel$ and $c = j$ for $Z_{x,y}$. The poles $p_n$ are the complex natural frequencies of the structure, $f_n = \operatorname{Im}p_n/2\pi$ and $Q_n = |p_n|/(2|\operatorname{Re}p_n|)$, the same in $Z_\parallel$, $Z_x$ and $Z_y$; the three are therefore fitted jointly with shared poles and their own residues $r_n$. Each impedance is weighted by its largest sampled magnitude, but at least `tol` times the largest of the three, so that a transverse impedance that is numerical noise (e.g. on a symmetry axis) does not enter the poles. The sampling strategy is a Wakis choice:
+
+- start from `n_initial` equidistant frequencies in $[f_\text{min}, f_\text{max}]$;
+- add one frequency per step: a fitted resonance in the band without a sample within its half width at half maximum $|\operatorname{Re}p_n|/2\pi$, else the frequency where the models of the current and the previous step differ most;
+- before each solve, compare the model prediction with the solved impedance. The fit has not seen this sample, so the deviation estimates the model error between the samples; the deviation at the fitted samples themselves does not, since the fit is made to match them.
+- stop when this error is below `tol` at the last two samples, the last two models differ by less than `tol` and no resonance is unresolved.
+
+The error is an estimate, not a bound. A resonance that falls between the samples without changing the model is not detected, so `n_initial` sets the narrowest feature the sweep can be expected to find. The number of poles is limited by the number of samples to avoid spurious poles. Without losses, the poles lie on the imaginary axis and the peaks are infinitely narrow: their frequency is found, their height is not resolved.
+
 **Linear solver and memory.** Each frequency needs one factorization of the sparse matrix $\mathbf{A}(\omega)$. Unlike time stepping, whose memory grows linearly with the number of cells, a sparse direct factorization of a 3D problem with $N$ unknowns needs memory growing as about $N^{4/3}$ with a nested-dissection ordering: separators of $N^{2/3}$ unknowns leave dense blocks of $N^{4/3}$ entries. Wakis estimates the size of the factors as about $1\,\text{kB}\cdot N^{4/3}$ (`memory_estimate`, calibrated on cavities up to $7\times10^4$ unknowns), e.g. 4.6 GB for $10^5$ and 100 GB for $10^6$ unknowns. It is accurate to about a factor of two: on the cavity of notebook `005` ($3.3\times10^4$ unknowns, estimate 1.06 GB), PARDISO needed 0.65 GB at its peak; SciPy's SuperLU stored 0.95 GB of factors but needed about 1.8 GB at its peak, and its ordering is not a nested dissection, so its memory grows faster with $N$. By default, SciPy's SuperLU is used. If the package `pypardiso` is installed, Intel MKL PARDISO, a multithreaded solver with nested-dissection ordering, is used instead; on a 27 000-unknown cavity it was more than ten times faster. Since `pypardiso` takes real matrices, the complex system is solved in its equivalent real form of twice the size.
 
 **Limits.**

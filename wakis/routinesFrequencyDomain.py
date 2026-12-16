@@ -4,6 +4,7 @@
 # ########################################### #
 
 import time
+import warnings
 
 import numpy as np
 from scipy.constants import c as c_light
@@ -14,7 +15,7 @@ from .wakeSolver import WakeSolver
 
 
 class RoutinesFrequencyDomainMixin:
-    def _beam_lines(self, wake):
+    def _beam_lines(self, wake, check_source=False):
         """
         Beam velocity, flat indices and z positions of the source and test
         Ez lines, and the transverse gradient weights.
@@ -30,7 +31,9 @@ class RoutinesFrequencyDomainMixin:
         neighbours i-1, i+1 in x (``tests[0]``) and j-1, j+1 in y
         (``tests[1]``); ``tests[0, 1]`` is the test line itself. ``weights``
         (2, 3) are the 3-point first-derivative weights of
-        ``WakeSolver.calc_trans_WP`` on these lines.
+        ``WakeSolver.calc_trans_WP`` on these lines. With ``check_source``,
+        a beam line crossing inactive DOFs (e.g. a PEC solid) raises a
+        RuntimeError.
         """
         if wake is not None:
             self.wake = wake
@@ -78,8 +81,31 @@ class RoutinesFrequencyDomainMixin:
             )
         path = slice(skip, n_edges - skip)
         z = self.tz[1 : self.Nz]
+        inactive = np.count_nonzero(~self.active_E[source])
+        if check_source and inactive:
+            raise RuntimeError(
+                f"{inactive} beam-source DOFs are inactive. Check the source "
+                "position and the PEC geometry."
+            )
         velocity = self.wake.beta * c_light
         return velocity, source, z, tests[..., path], z[path], weights
+
+    def _impedance_at(self, f, lines):
+        """
+        Solve for the 1 A beam-current harmonic at frequency ``f`` [Hz] on
+        the ``lines`` of ``_beam_lines``. Returns ``(Z_long, Zx, Zy)`` [Ohm]
+        and the full grid voltages ``e``.
+        """
+        velocity, source_line, z, tests, z_test, weights = lines
+        omega = 2.0 * np.pi * f
+        k = omega / velocity
+        source = np.zeros(3 * self.N, dtype=np.complex128)
+        source[source_line] = np.exp(-1j * k * z)
+        e = self.solve(omega, source)
+        # Longitudinal impedance on the test line and its neighbours
+        Z_tests = -e[tests] @ np.exp(1j * k * z_test)
+        Zx, Zy = np.sum(weights * Z_tests, axis=1) / k
+        return (Z_tests[0, 1], Zx, Zy), e
 
     def impedance_sweep(self, frequencies, wake=None, field_monitor=None):
         """
@@ -138,13 +164,7 @@ class RoutinesFrequencyDomainMixin:
         if np.any(~np.isfinite(frequencies)) or np.any(frequencies <= 0.0):
             raise ValueError("frequencies must be finite and positive.")
 
-        velocity, source_line, z, tests, z_test, weights = self._beam_lines(wake)
-        inactive = np.count_nonzero(~self.active_E[source_line])
-        if inactive:
-            raise RuntimeError(
-                f"{inactive} beam-source DOFs are inactive. Check the source "
-                "position and the PEC geometry."
-            )
+        lines = self._beam_lines(wake, check_source=True)
 
         monitor_frequencies = (
             np.asarray(field_monitor.frequencies, dtype=float)
@@ -162,18 +182,10 @@ class RoutinesFrequencyDomainMixin:
         if self.verbose:
             print("Running frequency-domain impedance sweep...")
         for f in tqdm(solve_frequencies, disable=not self.verbose):
-            omega = 2.0 * np.pi * f
-            k = omega / velocity
-            source = np.zeros(3 * self.N, dtype=np.complex128)
-            source[source_line] = np.exp(-1j * k * z)
-            e = self.solve(omega, source)
-
+            impedances, e = self._impedance_at(f, lines)
             if float(f) in sweep_index:
                 n = sweep_index[float(f)]
-                # Longitudinal impedance on the test line and its neighbours
-                Z_tests = -e[tests] @ np.exp(1j * k * z_test)
-                Z_long[n] = Z_tests[0, 1]
-                Zx[n], Zy[n] = np.sum(weights * Z_tests, axis=1) / k
+                Z_long[n], Zx[n], Zy[n] = impedances
             if float(f) in monitor_index:
                 self._store_monitor_field(field_monitor, e, monitor_index[float(f)])
 
@@ -186,6 +198,221 @@ class RoutinesFrequencyDomainMixin:
         self.wake.Zx, self.wake.Zy = Zx.copy(), Zy.copy()
         self.simulation_time = time.time() - t0
         return frequencies, Z_long, Zx, Zy
+
+    def adaptive_impedance_sweep(
+        self,
+        fmin,
+        fmax,
+        wake=None,
+        tol=1e-2,
+        n_initial=9,
+        max_samples=60,
+        n_points=1001,
+        field_monitor=None,
+    ):
+        """
+        Longitudinal and transverse impedance over [fmin, fmax] from few
+        direct solves, with a rational model fitted by vector fitting.
+
+        Each solve is that of ``impedance_sweep``. The longitudinal and
+        transverse impedances share the poles (the natural frequencies of
+        the structure) and are fitted jointly with IDDEFIX's
+        ``iterative_vector_fit``, each response weighted by its largest
+        sampled magnitude, but at least ``tol`` times the largest one.
+        Starting from ``n_initial`` equidistant samples, one frequency is
+        added per step:
+
+        1. a fitted resonance in the band without a sample within its
+           half width at half maximum, the highest first, else
+        2. the frequency where the current and the previous model differ
+           most.
+
+        Before each new solve, the current model predicts the impedance
+        there; the relative deviation of the solve from this prediction
+        is an error estimate on data the fit has not seen. The sweep stops
+        when this error is below ``tol`` for the last two samples, the
+        models of the last two steps differ by less than ``tol`` and no
+        resonance is left unresolved, or after ``max_samples`` solves.
+        Errors are relative to these magnitudes, maximized over the three
+        impedances.
+
+        The error is an estimate, not a bound. A resonance that falls
+        between the samples without changing the model cannot be detected:
+        ``n_initial`` sets the narrowest feature the sweep can be expected
+        to find. Resonances narrower than the spacing of ``n_points``, as
+        in (nearly) lossless structures, are located but their height is
+        not resolved.
+
+        Parameters
+        ----------
+        fmin, fmax : float
+            Frequency band [Hz], ``0 < fmin < fmax``.
+        wake : WakeSolver, optional
+            As in ``impedance_sweep``. Default: ``self.wake``.
+        tol : float
+            Relative error at which the sampling stops.
+        n_initial : int
+            Number of equidistant initial samples, including ``fmin`` and
+            ``fmax``.
+        max_samples : int
+            Largest number of solves, including ``field_monitor``
+            frequencies.
+        n_points : int
+            Number of equidistant frequencies at which the model is
+            evaluated for ``wake``. Its spacing is also the smallest
+            spacing between samples.
+        field_monitor : FieldMonitor, optional
+            As in ``impedance_sweep``; its frequencies are solved first and
+            used in the fit.
+
+        Returns
+        -------
+        frequencies : ndarray
+            The solved frequencies [Hz], sorted.
+        Z_long, Zx, Zy : ndarray
+            Solved impedances [Ohm], also stored in ``self.f``,
+            ``self.Z_long``, ``self.Zx``, ``self.Zy``. ``wake.f``,
+            ``wake.Z``, ``wake.fx``, ``wake.Zx``, ``wake.fy``, ``wake.Zy``
+            receive the model on ``n_points`` frequencies instead. The
+            models are stored as ``iddefix.PoleResidue`` in
+            ``self.impedance_model`` (keys ``"Z"``, ``"Zx"``, ``"Zy"``),
+            the error estimate of each added sample in
+            ``self.sampling_errors``.
+
+        Raises
+        ------
+        ImportError
+            If IDDEFIX is not installed.
+        ValueError
+            For an invalid band or sample counts, and as in
+            ``impedance_sweep``.
+        RuntimeError
+            As in ``impedance_sweep``.
+        """
+        from iddefix import PoleResidue
+        from iddefix.vectorFitting import iterative_vector_fit
+
+        if not 0.0 < fmin < fmax:
+            raise ValueError("The band must satisfy 0 < fmin < fmax.")
+        if not 3 <= n_initial <= max_samples:
+            raise ValueError("Need 3 <= n_initial <= max_samples.")
+        lines = self._beam_lines(wake, check_source=True)
+        f_model = np.linspace(fmin, fmax, n_points)
+        spacing = f_model[1] - f_model[0]
+
+        monitor_frequencies = (
+            np.asarray(field_monitor.frequencies, dtype=float)
+            if field_monitor is not None
+            else np.array([])
+        )
+        monitor_index = {float(f): i for i, f in enumerate(monitor_frequencies)}
+        samples = {}
+
+        def solve_at(f):
+            samples[float(f)], e = self._impedance_at(f, lines)
+            if float(f) in monitor_index:
+                self._store_monitor_field(field_monitor, e, monitor_index[float(f)])
+
+        t0 = time.time()
+        if self.verbose:
+            print("Running adaptive frequency-domain impedance sweep...")
+        for f in np.unique(
+            np.concatenate([np.linspace(fmin, fmax, n_initial), monitor_frequencies])
+        ):
+            solve_at(f)
+
+        planes = {"Z": "longitudinal", "Zx": "transverse", "Zy": "transverse"}
+        errors, previous = [], None
+        while True:
+            frequencies = np.array(sorted(samples))
+            impedances = np.array([samples[f] for f in frequencies])
+            # Each impedance relative to its own maximum, but at least tol
+            # times the largest: e.g. Zx on the symmetry axis is numerical
+            # noise, which would otherwise corrupt the shared poles.
+            scale = np.abs(impedances).max(axis=0)
+            scale = np.maximum(scale, tol * scale.max())
+            # The transverse models fit Z / j (IDDEFIX convention).
+            fit, _ = iterative_vector_fit(
+                frequencies,
+                impedances / np.array([1, 1j, 1j]),
+                max_poles=2 * ((len(frequencies) - 2) // 2),
+                error_limit=tol / 10,
+                weights=np.broadcast_to(1 / scale, impedances.shape),
+            )
+            models = {
+                name: PoleResidue(
+                    plane,
+                    fit.poles,
+                    fit.residues[m],
+                    fit.direct_term[m],
+                    fit.proportional_term[m],
+                )
+                for m, (name, plane) in enumerate(planes.items())
+            }
+
+            def evaluate(f):
+                return np.column_stack([m.get_impedance(f) for m in models.values()])
+
+            values = evaluate(f_model)
+            change = (
+                np.full(n_points, np.inf)
+                if previous is None
+                else np.max(np.abs(values - previous) / scale, axis=1)
+            )
+            nearest = np.min(np.abs(f_model[:, None] - frequencies), axis=1)
+            change[nearest < spacing] = 0.0
+
+            # Resonances in the band without a sample within their half width
+            poles = fit.poles[fit.poles.imag > 0]
+            residues = fit.residues[:, fit.poles.imag > 0]
+            f_poles = poles.imag / (2 * np.pi)
+            half_width = np.maximum(-poles.real / (2 * np.pi), spacing)
+            height = np.max(np.abs(residues) / (-poles.real * scale[:, None]), axis=0)
+            unresolved = (
+                (f_poles > fmin)
+                & (f_poles < fmax)
+                & (height > tol)
+                & (np.min(np.abs(f_poles[:, None] - frequencies), axis=1) > half_width)
+            )
+
+            converged = (
+                len(errors) >= 2
+                and max(errors[-2:]) < tol
+                and change.max() < tol
+                and not unresolved.any()
+            )
+            if self.verbose:
+                print(
+                    f"{len(frequencies)} samples, {fit.poles.size} poles, "
+                    f"error {errors[-1] if errors else np.nan:.1e}"
+                )
+            if converged or len(samples) >= max_samples:
+                break
+
+            if unresolved.any():
+                f_new = f_poles[unresolved][np.argmax(height[unresolved])]
+            else:
+                f_new = f_model[np.argmax(change)]
+            predicted = evaluate(np.array([f_new]))[0]
+            solve_at(f_new)
+            errors.append(float(np.max(np.abs(predicted - samples[f_new]) / scale)))
+            previous = values
+
+        if not converged:
+            warnings.warn(
+                f"Adaptive sweep stopped at max_samples={max_samples} with "
+                f"error estimate {errors[-1]:.1e} > tol={tol:.1e}.",
+                stacklevel=2,
+            )
+
+        Z_long, Zx, Zy = impedances.T
+        self.f, self.Z_long, self.Zx, self.Zy = frequencies, Z_long, Zx, Zy
+        self.impedance_model = models
+        self.sampling_errors = errors
+        self.wake.f, self.wake.fx, self.wake.fy = (f_model.copy() for _ in range(3))
+        self.wake.Z, self.wake.Zx, self.wake.Zy = values.T.copy()
+        self.simulation_time = time.time() - t0
+        return frequencies, Z_long.copy(), Zx.copy(), Zy.copy()
 
     def _store_monitor_field(self, field_monitor, e, index):
         """

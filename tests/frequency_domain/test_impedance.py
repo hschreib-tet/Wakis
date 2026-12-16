@@ -4,7 +4,7 @@ import importlib.util
 
 import numpy as np
 import pytest
-from scipy.constants import c
+from scipy.constants import c, epsilon_0
 
 from wakis import GridFIT3D, SolverFrequencyDomain, WakeSolver
 from wakis.field_monitors import FieldMonitor
@@ -171,3 +171,56 @@ def test_skip_cells():
         Z_trimmed / Z_full, phase[1:-1].sum(axis=0) / phase.sum(axis=0), rtol=1e-4
     )
     np.testing.assert_allclose(Z_mode, Z_trimmed, rtol=1e-4)
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.02], ids=["on_axis", "off_axis"])
+def test_adaptive_impedance_sweep(offset):
+    """
+    Lossy 10 x 8 x 5 cm box between 2 and 4 GHz, filled with a uniform
+    conductivity sigma: every mode has Q = omega epsilon_0 / sigma (200 at
+    2.4 GHz). Off axis the beam excites four resonances, on the symmetry
+    axis two, where Zx and Zy are numerical noise that must not spoil the
+    shared poles. The adaptive sweep reproduces a direct sweep on the same
+    frequencies within tol with far fewer solves, and the fitted poles
+    have the Q of the conductivity. A FieldMonitor frequency is solved and
+    its field stored.
+    """
+    pytest.importorskip("iddefix.vectorFitting")
+    a, b, length = 0.1, 0.08, 0.05
+    sigma = 2 * np.pi * 2.4e9 * epsilon_0 / 200
+    grid = GridFIT3D(0, a, 0, b, 0, length, 11, 9, 6, verbose=0)
+    solver = SolverFrequencyDomain(
+        grid,
+        bc_low=["pec"] * 3,
+        bc_high=["pec"] * 3,
+        bg=(1.0, 1.0, sigma),
+        use_stl=False,
+        verbose=0,
+    )
+    x, y = a / 2 - offset, b / 2 - offset
+    wake = WakeSolver(beta=1.0, xsource=x, ysource=y, xtest=x, ytest=y)
+    tol, n_points = 1e-2, 401
+
+    monitor = FieldMonitor(frequencies=[3e9])
+    f, Z, _, _ = solver.adaptive_impedance_sweep(
+        2e9, 4e9, wake=wake, tol=tol, n_points=n_points, field_monitor=monitor
+    )
+    model = np.array([wake.Z, wake.Zx, wake.Zy])
+    _, *reference = solver.impedance_sweep(wake.f, wake=wake)
+    reference = np.array(reference)
+
+    assert len(f) < n_points / 10
+    assert 3e9 in f
+    assert monitor.get_components()["Ez"].shape == (1, 11, 9, 6)
+    planes = 3 if offset else 1
+    error = abs(model - reference).max(axis=1) / abs(reference).max(axis=1)
+    assert np.all(error[:planes] < tol)
+
+    poles = solver.impedance_model["Z"].poles
+    resonances = poles[(poles.imag > 2 * np.pi * 2e9) & (poles.imag < 2 * np.pi * 4e9)]
+    assert len(resonances) == (4 if offset else 2)
+    np.testing.assert_allclose(
+        abs(resonances) / (-2 * resonances.real),
+        abs(resonances) * epsilon_0 / sigma,
+        rtol=1e-2,
+    )
